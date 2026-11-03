@@ -29,3 +29,6 @@
 # 系统杂物
 *.DS_Store
 Thumbs.db
+# 本地文档补充（工作区约定，见工作区 doc/AI协作.md）
+AGENTS.md
+测试环境.md
