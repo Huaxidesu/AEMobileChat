@@ -1,0 +1,10 @@
+{
+  "required": true,
+  "minVersion": "0.7.11",
+  "package": "com.dsmnh.mobile.chat.mixins",
+  "plugin": "com.dsmnh.mobile.chat.mixins.Plugin",
+  "refmap": "mixins.dsmnhchat.refmap.json",
+  "target": "@env(DEFAULT)",
+  "compatibilityLevel": "JAVA_8"
+}
+
