@@ -1,4 +1,4 @@
-# AEMobileChat
+# HorizonChat
 
 面向 Minecraft 1.7.10（GTNH / Thermos）服务端的聊天格式化与跨服转发模组。
 
@@ -10,13 +10,14 @@
 - 按权限和 op 等级匹配聊天规则，规则顺序就是配置里的书写顺序
 - 不同身份可用不同样式，例如管理员的名字显示为红色
 - 格式片段支持颜色码、多行悬停、点击执行命令 / 补全 / 打开链接
-- 跨服聊天走代理内置的 `Forward` 子通道，转发原始数据、各服按自己的样式渲染
+- 跨服聊天默认经同服 HorizonModServer 的节点平面 `chat.relay` 投递；未安装节点模组时回退
+  BungeeCord `Forward` 子通道，转发原始数据、各服按自己的样式渲染（`relay.sink` 三档可选）
 - 任务分享（任务书）跨服后仍可点击
 - NEI 物品链接连物品数据一起转发，别的服也能点开
 - 成就公告：客户端检测解锁并上报，服务端统一公告并转发
 - 兼容 [NecroTempus](https://github.com/CrucibleMC/NecroTempus) 的聊天头像：启用头像的客户端会被
   自动识别，名字前留出空位，头像不会覆盖在文字上
-- 无任何联网行为：不检查更新、不上报数据、不加载远程配置
+- 不检查更新、不加载远程配置；节点平面仅复用同服 HorizonModServer 的已鉴权连接，本模组不自建网络连接
 
 ## 环境要求
 
@@ -58,14 +59,15 @@
 ## 下载
 
 打包好的 jar 挂在 [Releases](../../releases) 里：推一个 tag 时由 GitHub Actions 构建并附上产物，
-`gtnchat-1.7.10-<版本>.jar` 就是放进服务端 `mods/` 的那一个。也可以自行编译，见下方「构建」。
+`dsmnhchat-1.7.10-<版本>.jar` 就是放进服务端 `mods/` 的那一个。也可以自行编译，见下方「构建」。
 
 ## 构建
 
 ```bash
 git clone <repo>
-cd AEMobileChat
-./gradlew build
+cd HorizonChat
+export JAVA_HOME=<Java 8 安装目录>
+./gradlew build -x test
 ```
 
 产物在 `build/libs/`。仓库里没有二进制文件，依赖由 Gradle 自行解析。
@@ -73,12 +75,24 @@ cd AEMobileChat
 ## 使用
 
 1. 把 jar 放进服务端 `mods/`
-2. 启动一次，生成 `config/gtnchat/config.yml` 与 `style.yml`
+2. 启动一次，生成 `config/dsmnhchat/config.yml` 与 `style.yml`
 3. 按需修改，`/gtchat reload` 生效
 4. 多台服务器共用聊天时，给每台设置不同的 `server.id`
 5. 装了 NecroTempus 的服一般不用额外配置，`chat.chat-heads` 保持 `auto` 即可
 
 配置说明见文档。
+
+## 公屏对外投递（relay.sink）
+
+| 值 | 行为 |
+|---|---|
+| `auto`（默认） | 同服已安装且已鉴权 HorizonModServer 时经节点平面 `chat.relay` 投递；否则回退 `Forward` 子通道 |
+| `horizon` | 只走节点平面；节点不可用时公屏不对外投递，本地格式化照常 |
+| `forward` | 只走 BungeeCord `Forward` 子通道，适用于尚未接入后端的服务器 |
+
+节点平面复用同服 HorizonModServer 的节点连接与凭证，本模组不实现帧协议，也不自行注册节点。
+`chat.relay` 载荷为 `{channel, from, text, srv}`；文本裁除 `§` 与控制字符并限长 500 字符。
+`/gtchat status` 显示当前生效的投递通道。
 
 ## 版本兼容
 

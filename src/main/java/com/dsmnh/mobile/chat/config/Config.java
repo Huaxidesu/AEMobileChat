@@ -38,6 +38,8 @@ public final class Config {
 
     public static boolean relayEnabled = true;
     public static String relayChannel = "dsmnhchat";
+    /** 公屏对外投递通道：auto / horizon / forward */
+    public static String relaySink = "auto";
     /** 本服自己的协议版本，也是「接收端能读到的最高版本」 */
     public static int relayProtocol = 1;
     /**
@@ -127,6 +129,7 @@ public final class Config {
             Map<String, Object> relay = map(root.get("relay"));
             relayEnabled = bool(relay.get("enabled"), relayEnabled);
             relayChannel = str(relay.get("channel"), relayChannel);
+            relaySink = sinkMode(relay.get("sink"), relaySink);
             relayProtocol = num(relay.get("protocol"), relayProtocol);
             relayMinProtocol = num(relay.get("min-protocol"), relayMinProtocol);
             // 写反了（min > 自己的版本）会导致任何一端都无法接收，按自身的版本号作为缺省值并写入日志
@@ -235,6 +238,15 @@ public final class Config {
         if ("true".equalsIgnoreCase(s)) return true;
         if ("false".equalsIgnoreCase(s)) return false;
         return def;
+    }
+
+    /** relay.sink 只接受 auto / horizon / forward，非法值按 auto 处理。 */
+    private static String sinkMode(Object o, String def) {
+        if (o == null) return def;
+        String s = String.valueOf(o).trim().toLowerCase();
+        if ("auto".equals(s) || "horizon".equals(s) || "forward".equals(s)) return s;
+        HorizonChat.LOG.warn("relay.sink 取值非法（" + s + "），已按 auto 处理");
+        return "auto";
     }
 
     /** {@code chat-heads}：auto / on / off，也接受 true / false */

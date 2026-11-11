@@ -42,8 +42,15 @@ world-names:
 
 relay:
   enabled: true
+  # 公屏消息对外投递通道：
+  #   auto     同服已安装且已鉴权 HorizonModServer 时走节点平面 chat.relay，
+  #            否则回退下方的 BungeeCord Forward 子通道（旧服务器 / 无后端场景）
+  #   horizon  只走节点平面 chat.relay；节点不可用时公屏不对外投递，本地格式化照常
+  #   forward  只走 BungeeCord Forward 子通道
+  # 节点平面复用同服 HorizonModServer 的节点连接，本模组不自行建立鉴权连接。
+  sink: auto
   # 跨服消息走 BungeeCord 的 Forward 子通道，代理端不需要装任何东西。
-  channel: gtnchat
+  channel: dsmnhchat
   # 本服自己的协议版本，也是「我最多能读到的版本」。
   # 只有帧结构变了才需要改它（magic / 帧长 / type 编码 / 已有字段的含义）。
   # 单纯加功能请用能力位（见下方说明），不要动这里。

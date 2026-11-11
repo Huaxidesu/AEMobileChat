@@ -33,10 +33,11 @@ import com.dsmnh.mobile.chat.util.MainThread;
 import com.dsmnh.mobile.chat.util.Reflect;
 
 /**
- * 跨服消息的编解码与收发。
+ * 跨服消息的编解码与收发，以及公屏消息的对外投递。
  *
- * <p>传输走代理自带的 {@code BungeeCord} 通道的 {@code Forward} 子通道：后端把消息写给代理，
- * 代理转发给同一网络内的其它后端，接收端在自己的通道上收到。代理端不需要装任何东西。
+ * <p>对外投递经 {@link ChatSink} 切换：同服 HorizonModServer 就绪时走节点平面 {@code chat.relay}，
+ * 否则回退代理 {@code BungeeCord} 通道的 {@code Forward} 子通道。旧 GTC 帧接收端始终保留，
+ * 老服务器与无后端场景仍可用；成就、物品链接、手机端消息仍走 {@code Forward}。
  *
  * <p>帧里带来源标识和消息序号：来源标识用来丢弃回环到达的本服消息，序号用于后备去重。
  * 协议版本不一致的帧直接丢弃，避免两代版本共存时出现无法识别的字段。
@@ -79,26 +80,66 @@ public final class ChatRelay {
 
     // ------------------------------------------------------------------ 发送
 
-    /** 把一条玩家聊天发给其它服务器。必须在主线程调用。 */
+    /** 把一条玩家公屏投递到对外通道。构造与渲染在主线程完成，网络 REQ 另起线程。 */
     public static void forwardChat(EntityPlayerMP sender, String message, String ruleName) {
         if (!Config.relayEnabled) return;
+        final ChatSink sink = selectSink(sender);
+        if (sink == null) return;
         try {
-            Out out = new Out(TYPE_CHAT);
-            out.writeUtf(sender.getCommandSenderName());
-            out.writeUtf(ChatFormat.worldName(sender));
-            out.writeUtf(message);
-            out.writeUtf(ruleName == null ? "" : ruleName);
-            // 团队信息跟在后面：旧版本没有这三个字段，接收端按剩余字节判断
-            TeamInfo.Info team = TeamInfo.of(sender);
-            out.writeUtf(team == null ? "" : team.name);
-            out.writeUtf(team == null ? "" : team.desc);
-            out.writeUtf(team == null ? "" : team.rank);
-            // 队伍颜色是最后加的（1.1.0）：旧接收端读到 EOF 就按缺失处理，不会解析失败
-            out.writeUtf(team == null ? "" : team.color);
-            send(out, sender);
+            final RelayMessage msg = RelayMessage.publicMessage(
+                sender.getUniqueID().toString(), message, Config.serverDisplay);
+            final byte[] frame = sink.needsGtcFrame()
+                ? buildGtcChatFrame(sender, message, ruleName) : null;
+            if (sink.needsGtcFrame() && frame == null) return;
+            if (sink.async()) {
+                // 节点平面 REQ 等待后端响应，必须移出主线程，避免阻塞服务器 tick
+                new Thread(new Runnable() {
+
+                    @Override
+                    public void run() {
+                        deliver(sink, msg, frame);
+                    }
+                }, "dsmnhchat-relay").start();
+            } else {
+                deliver(sink, msg, frame);
+            }
         } catch (Throwable t) {
-            HorizonChat.LOG.warn("跨服聊天发送失败", t);
+            HorizonChat.LOG.warn("跨服聊天发送失败（通道 " + sink.name() + "）", t);
         }
+    }
+
+    private static void deliver(ChatSink sink, RelayMessage msg, byte[] frame) {
+        try {
+            sink.deliver(msg, frame);
+            if (Config.debug) {
+                HorizonChat.LOG.info("公屏对外投递完成: 通道=" + sink.name() + " 载荷=" + msg.toJson());
+            }
+        } catch (Throwable t) {
+            HorizonChat.LOG.warn("公屏对外投递失败（通道 " + sink.name() + "）", t);
+        }
+    }
+
+    /** 构造旧 GTC 公屏帧并登记本地去重，供 Forward 通道使用。 */
+    private static byte[] buildGtcChatFrame(EntityPlayerMP sender, String message, String ruleName) throws Exception {
+        Out out = new Out(TYPE_CHAT);
+        out.writeUtf(sender.getCommandSenderName());
+        out.writeUtf(ChatFormat.worldName(sender));
+        out.writeUtf(message);
+        out.writeUtf(ruleName == null ? "" : ruleName);
+        // 团队信息跟在后面：旧版本没有这三个字段，接收端按剩余字节判断
+        TeamInfo.Info team = TeamInfo.of(sender);
+        out.writeUtf(team == null ? "" : team.name);
+        out.writeUtf(team == null ? "" : team.desc);
+        out.writeUtf(team == null ? "" : team.rank);
+        // 队伍颜色是最后加的（1.1.0）：旧接收端读到 EOF 就按缺失处理，不会解析失败
+        out.writeUtf(team == null ? "" : team.color);
+        byte[] frame = out.toByteArray();
+        if (frame.length > MAX_FRAME) {
+            HorizonChat.LOG.warn("跨服帧超过上限，已丢弃: " + frame.length);
+            return null;
+        }
+        markSeen(out.id);
+        return frame;
     }
 
     /**
@@ -172,17 +213,21 @@ public final class ChatRelay {
         return caps;
     }
 
+    /** 成就、物品链接、手机端消息仍走旧 Forward 通道，不纳入 chat.relay 的范围。 */
     private static void send(Out out, EntityPlayerMP preferred) throws Exception {
-        EntityPlayerMP carrier = preferred != null ? preferred : anyOnline();
-        if (carrier == null) return;
-
         byte[] frame = out.toByteArray();
         if (frame.length > MAX_FRAME) {
             HorizonChat.LOG.warn("跨服帧超过上限，已丢弃: " + frame.length);
             return;
         }
         markSeen(out.id);
+        writeForward(frame, preferred, out.type);
+    }
 
+    /** 把旧 GTC 帧写入 BungeeCord 的 Forward 子通道；接收端始终由 ChatNet 分发。 */
+    static void writeForward(byte[] frame, EntityPlayerMP preferred, int type) {
+        EntityPlayerMP carrier = preferred != null ? preferred : anyOnline();
+        if (carrier == null) return;
         try {
             ByteArrayOutputStream bos = new ByteArrayOutputStream(frame.length + 32);
             DataOutputStream dos = new DataOutputStream(bos);
@@ -194,10 +239,52 @@ public final class ChatRelay {
             dos.flush();
 
             carrier.playerNetServerHandler.sendPacket(new S3FPacketCustomPayload("BungeeCord", bos.toByteArray()));
-            if (Config.debug) HorizonChat.LOG.info("跨服帧已交给代理: type=" + out.type + " bytes=" + frame.length);
+            if (Config.debug) HorizonChat.LOG.info("跨服帧已交给代理: type=" + type + " bytes=" + frame.length);
         } catch (Throwable t) {
             HorizonChat.LOG.warn("写入代理通道失败", t);
         }
+    }
+
+    // ------------------------------------------------------------ 对外投递通道选择
+
+    private static volatile String activeSink = "未初始化";
+    private static volatile boolean fallbackLogged;
+    private static volatile boolean horizonOwnerLogged;
+
+    /** 按 relay.sink 选择通道：auto 优先节点平面，节点未就绪时回退 Forward。 */
+    private static ChatSink selectSink(EntityPlayerMP carrier) {
+        String mode = Config.relaySink;
+        if ("forward".equals(mode)) {
+            activeSink = "bungee-forward（配置指定）";
+            return new LegacyForwardSink(carrier);
+        }
+        HorizonNodeChatSink horizon = HorizonNodeChatSink.detect();
+        if (horizon != null && horizon.available()) {
+            activeSink = "horizon-node（chat.relay）";
+            if (!horizonOwnerLogged) {
+                horizonOwnerLogged = true;
+                // ModServer 自身的 ServerChatEvent 处理器也会上报 chat.relay，需真服核对是否重复
+                HorizonChat.LOG.warn("已启用节点平面投递；同服 HorizonModServer 亦会处理玩家聊天，"
+                    + "两处同时生效将重复投递，请核对 relay.sink 配置");
+            }
+            return horizon;
+        }
+        if ("horizon".equals(mode)) {
+            activeSink = "horizon-node（不可用）";
+            HorizonChat.LOG.warn("已指定节点平面投递，但同服节点连接未就绪，本条公屏不对外投递");
+            return null;
+        }
+        activeSink = "bungee-forward（回退）";
+        if (!fallbackLogged) {
+            fallbackLogged = true;
+            HorizonChat.LOG.info("未检测到可用的同服节点连接，公屏对外投递回退至 BungeeCord Forward 通道");
+        }
+        return new LegacyForwardSink(carrier);
+    }
+
+    /** 当前生效的对外投递通道，供 /gtchat status 显示。 */
+    public static String activeSinkName() {
+        return activeSink;
     }
 
     private static EntityPlayerMP anyOnline() {

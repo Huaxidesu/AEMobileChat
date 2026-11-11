@@ -71,6 +71,7 @@ public class CommandGTNH implements ICommand {
             reply(sender, "服务器标识: " + Config.serverId + "（" + Config.serverDisplay + "）");
             reply(sender, "跨服转发: " + (Config.relayEnabled ? "开" : "关") + "，通道 " + Config.relayChannel
                 + "，协议 " + Config.relayProtocol + "（接受 " + Config.relayMinProtocol + "~" + Config.relayProtocol + "）");
+            reply(sender, "公屏对外投递: " + ChatRelay.activeSinkName() + "（relay.sink=" + Config.relaySink + "）");
             reply(sender, "服务端能力: " + Caps.describeServer(ChatRelay.serverCaps()));
             reply(sender, "客户端回执: " + Clients.summary());
             reply(sender, "成就公告: " + (Config.achievementEnabled ? "开" : "关")
