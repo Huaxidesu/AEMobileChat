@@ -15,6 +15,7 @@ mkdir -p "$OUT/classes"
   "$REPO/src/main/java/com/dsmnh/mobile/chat/relay/RelayMessage.java" \
   "$REPO/src/main/java/com/dsmnh/mobile/chat/relay/ChatSink.java" \
   "$REPO/src/main/java/com/dsmnh/mobile/chat/relay/HorizonNodeChatSink.java" \
+  "$REPO/src/main/java/com/dsmnh/mobile/chat/config/ChannelMigration.java" \
   "$HERE/src/com/dsmnh/mobile/chat/mock/MockRoundTrip.java"
 
 "$JAVA" -cp "$OUT/classes" com.dsmnh.mobile.chat.mock.MockRoundTrip

@@ -129,6 +129,7 @@ public final class Config {
             Map<String, Object> relay = map(root.get("relay"));
             relayEnabled = bool(relay.get("enabled"), relayEnabled);
             relayChannel = str(relay.get("channel"), relayChannel);
+            migrateLegacyChannel();
             relaySink = sinkMode(relay.get("sink"), relaySink);
             relayProtocol = num(relay.get("protocol"), relayProtocol);
             relayMinProtocol = num(relay.get("min-protocol"), relayMinProtocol);
@@ -238,6 +239,28 @@ public final class Config {
         if ("true".equalsIgnoreCase(s)) return true;
         if ("false".equalsIgnoreCase(s)) return false;
         return def;
+    }
+
+    /**
+     * 旧配置的通道名 gtnchat 自动迁移为 dsmnhchat 并写回文件。
+     * 只替换该行的值，保留注释与其余内容；写回失败时本次仍按新值运行。
+     */
+    private static void migrateLegacyChannel() {
+        if (!ChannelMigration.isLegacy(relayChannel)) {
+            return;
+        }
+        relayChannel = ChannelMigration.CURRENT;
+        try {
+            String text = read("config.yml");
+            String migrated = ChannelMigration.migrate(text);
+            if (!migrated.equals(text)) {
+                java.nio.file.Files.write(new File(dir, "config.yml").toPath(),
+                        migrated.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                HorizonChat.LOG.info("relay.channel 已由 gtnchat 迁移为 dsmnhchat");
+            }
+        } catch (Exception e) {
+            HorizonChat.LOG.warn("relay.channel 迁移写回失败，本次按 dsmnhchat 运行", e);
+        }
     }
 
     /** relay.sink 只接受 auto / horizon / forward，非法值按 auto 处理。 */

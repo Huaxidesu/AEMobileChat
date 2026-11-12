@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.dsmnh.mobile.chat.config.ChannelMigration;
 import com.dsmnh.mobile.chat.relay.HorizonNodeChatSink;
 import com.dsmnh.mobile.chat.relay.RelayMessage;
 
@@ -88,6 +89,16 @@ public final class MockRoundTrip {
         // 反射类存在性检查：mock 类路径下无 HorizonModServer，应触发回退判定
         check("未安装 HorizonModServer 时类存在性检查为假", !HorizonNodeChatSink.present());
         check("未安装时 detect() 返回 null（触发 Forward 回退）", HorizonNodeChatSink.detect() == null);
+
+        // 旧通道名自动迁移：只替换 relay.channel 的旧值，其余内容不动
+        String legacyCfg = "relay:\n  enabled: true\n  channel: gtnchat\n  protocol: 1\n";
+        check("gtnchat 迁移为 dsmnhchat", ChannelMigration.migrate(legacyCfg).contains("channel: dsmnhchat"));
+        check("迁移保留其余配置行", ChannelMigration.migrate(legacyCfg).contains("  protocol: 1"));
+        check("其他 channel 行不受影响",
+            ChannelMigration.migrate("chat:\n  channel: other\n").contains("channel: other"));
+        check("已是新值时不重复替换",
+            "  channel: dsmnhchat\n".equals(ChannelMigration.migrate("  channel: dsmnhchat\n")));
+        check("旧值识别忽略大小写", ChannelMigration.isLegacy("GTNChat"));
 
         System.out.println("== 断言 " + checks + " 项，失败 " + failures + " 项 ==");
         if (failures > 0) {

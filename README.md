@@ -94,6 +94,9 @@ export JAVA_HOME=<Java 8 安装目录>
 `chat.relay` 载荷为 `{channel, from, text, srv}`；文本裁除 `§` 与控制字符并限长 500 字符。
 `/gtchat status` 显示当前生效的投递通道。
 
+旧配置里的 `channel: gtnchat` 在加载时会自动改写为 `dsmnhchat` 并写回文件，只替换该行、
+保留注释与其余内容；写回失败时本次仍按新值运行。
+
 ## 版本兼容
 
 **服务端升级功能不会强制客户端跟着升级。** 协议版本号只管一件事：帧结构是否还能读取；
