@@ -263,9 +263,9 @@ public final class ChatRelay {
             activeSink = "horizon-node（chat.relay）";
             if (!horizonOwnerLogged) {
                 horizonOwnerLogged = true;
-                // ModServer 自身的 ServerChatEvent 处理器也会上报 chat.relay，需真服核对是否重复
-                HorizonChat.LOG.warn("已启用节点平面投递；同服 HorizonModServer 亦会处理玩家聊天，"
-                    + "两处同时生效将重复投递，请核对 relay.sink 配置");
+                // 本模组会取消 ServerChatEvent，ModServer 的公屏上报因此不会触发，节点平面由本模组独占
+                HorizonChat.LOG.info("公屏对外投递走节点平面（chat.relay）；"
+                    + "同服 HorizonModServer 的上报在事件取消后不再触发，不会重复投递");
             }
             return horizon;
         }
