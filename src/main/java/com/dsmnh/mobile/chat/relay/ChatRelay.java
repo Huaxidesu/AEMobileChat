@@ -86,10 +86,13 @@ public final class ChatRelay {
         final ChatSink sink = selectSink(sender);
         if (sink == null) return;
         try {
+            // 队伍信息每帧只查一次（TeamInfo 自带 5 秒缓存），节点平面载荷与 GTC 帧共用
+            final TeamInfo.Info team = TeamInfo.of(sender);
             final RelayMessage msg = RelayMessage.publicMessage(
-                sender.getUniqueID().toString(), message, Config.serverDisplay);
+                sender.getUniqueID().toString(), message, Config.serverDisplay,
+                team == null ? "" : team.name, team == null ? "" : team.color);
             final byte[] frame = sink.needsGtcFrame()
-                ? buildGtcChatFrame(sender, message, ruleName) : null;
+                ? buildGtcChatFrame(sender, message, ruleName, team) : null;
             if (sink.needsGtcFrame() && frame == null) return;
             if (sink.async()) {
                 // 节点平面 REQ 等待后端响应，必须移出主线程，避免阻塞服务器 tick
@@ -120,14 +123,14 @@ public final class ChatRelay {
     }
 
     /** 构造旧 GTC 公屏帧并登记本地去重，供 Forward 通道使用。 */
-    private static byte[] buildGtcChatFrame(EntityPlayerMP sender, String message, String ruleName) throws Exception {
+    private static byte[] buildGtcChatFrame(EntityPlayerMP sender, String message, String ruleName,
+                                             TeamInfo.Info team) throws Exception {
         Out out = new Out(TYPE_CHAT);
         out.writeUtf(sender.getCommandSenderName());
         out.writeUtf(ChatFormat.worldName(sender));
         out.writeUtf(message);
         out.writeUtf(ruleName == null ? "" : ruleName);
         // 团队信息跟在后面：旧版本没有这三个字段，接收端按剩余字节判断
-        TeamInfo.Info team = TeamInfo.of(sender);
         out.writeUtf(team == null ? "" : team.name);
         out.writeUtf(team == null ? "" : team.desc);
         out.writeUtf(team == null ? "" : team.rank);

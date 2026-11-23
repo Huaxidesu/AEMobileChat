@@ -51,6 +51,22 @@ public final class MockRoundTrip {
         check("载荷含 srv=子服显示名", p != null && srv.equals(p.get("srv")));
         check("载荷键数恰为 4", p != null && p.size() == 4);
 
+        // 1.6.4 尾部追加：有队伍时多两个键，无队伍保持四字段
+        Map<String, String> tagged = RelayMessage.publicMessage(uuid, text, srv, "TeamApp01", "9").params();
+        check("有队伍时载荷追加 team", "TeamApp01".equals(tagged.get("team")));
+        check("有队伍时载荷追加 teamColor", "9".equals(tagged.get("teamColor")));
+        check("有队伍时载荷键数为 6", tagged.size() == 6);
+        check("非法颜色码回落缺省 b",
+            "b".equals(RelayMessage.publicMessage(uuid, text, srv, "T", "zz").teamColor()));
+        check("队伍名清洗 § 与控制字符",
+            "ab".equals(RelayMessage.publicMessage(uuid, text, srv, "a§b\u0001", "9").team()));
+        check("队伍名超长截断 32",
+            RelayMessage.publicMessage(uuid, text, srv,
+                "1234567890123456789012345678901234567890", "9").team().length() == 32);
+        check("队伍 JSON 含 team 字段",
+            RelayMessage.publicMessage(uuid, text, srv, "TeamApp01", "9").toJson().contains("\"team\":\"TeamApp01\""));
+        check("无队伍 JSON 不含 team 字段", !message.toJson().contains("\"team\":"));
+
         check("后端接受一条 relay", backend.relayCount == 1);
         ChatEvent event = backend.lastEvent;
         check("后端产出 chat 流 msg 事件", event != null && "msg".equals(event.k));

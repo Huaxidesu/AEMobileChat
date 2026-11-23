@@ -13,21 +13,40 @@ public final class RelayMessage {
     /** 后端 text() 的 UTF-16 长度上限，超过即 BAD_TEXT */
     private static final int MAX_TEXT = 500;
 
+    /** 队伍颜色缺省码：取不到队伍时也给出一个可用值 */
+    private static final String DEFAULT_TEAM_COLOR = "b";
+    /** 队伍名上限，避免载荷被无关长串撑大 */
+    private static final int MAX_TEAM = 32;
+
     private final String channel;
     private final String from;
     private final String text;
     private final String srv;
+    private final String team;
+    private final String teamColor;
 
-    private RelayMessage(String channel, String from, String text, String srv) {
+    private RelayMessage(String channel, String from, String text, String srv,
+                         String team, String teamColor) {
         this.channel = channel;
         this.from = from == null ? "" : from;
         this.text = text == null ? "" : sanitize(text);
         this.srv = srv == null ? "" : srv;
+        this.team = sanitizeTeam(team);
+        this.teamColor = sanitizeColor(teamColor);
     }
 
     /** 构造公屏载荷；from 为玩家 UUID 字符串，srv 为子服显示名。 */
     public static RelayMessage publicMessage(String from, String text, String srv) {
-        return new RelayMessage(CHANNEL_PUBLIC, from, text, srv);
+        return new RelayMessage(CHANNEL_PUBLIC, from, text, srv, "", "");
+    }
+
+    /**
+     * 构造带队伍标签的公屏载荷（1.6.4 尾部追加）。
+     * team 为空时载荷仍只含四字段，旧后端不受影响。
+     */
+    public static RelayMessage publicMessage(String from, String text, String srv,
+                                             String team, String teamColor) {
+        return new RelayMessage(CHANNEL_PUBLIC, from, text, srv, team, teamColor);
     }
 
     /** 节点平面 REQ 的参数表，键顺序与登记表 §4.5 一致。 */
@@ -37,6 +56,11 @@ public final class RelayMessage {
         p.put("from", from);
         p.put("text", text);
         p.put("srv", srv);
+        // 1.6.4：队伍标签只在有队伍时追加，缺省保持四字段
+        if (!team.isEmpty()) {
+            p.put("team", team);
+            p.put("teamColor", teamColor);
+        }
         return p;
     }
 
@@ -56,6 +80,16 @@ public final class RelayMessage {
         return srv;
     }
 
+    /** 队伍名，无队伍时为空串 */
+    public String team() {
+        return team;
+    }
+
+    /** 队伍颜色码字符（{@code 9} / {@code b} …），无队伍时为缺省码 */
+    public String teamColor() {
+        return teamColor;
+    }
+
     /** JSON 形式，仅用于日志与联调核对；转义按 JSON 字符串规则。 */
     public String toJson() {
         StringBuilder sb = new StringBuilder(96);
@@ -63,7 +97,11 @@ public final class RelayMessage {
         appendField(sb, "channel", channel, true);
         appendField(sb, "from", from, true);
         appendField(sb, "text", text, true);
-        appendField(sb, "srv", srv, false);
+        appendField(sb, "srv", srv, !team.isEmpty());
+        if (!team.isEmpty()) {
+            appendField(sb, "team", team, true);
+            appendField(sb, "teamColor", teamColor, false);
+        }
         sb.append('}');
         return sb.toString();
     }
@@ -94,6 +132,22 @@ public final class RelayMessage {
         }
         sb.append('"');
         if (comma) sb.append(',');
+    }
+
+    /** 队伍名按文本规则清洗并限长 32；空串表示无队伍。 */
+    private static String sanitizeTeam(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String clean = sanitize(raw);
+        return clean.length() > MAX_TEAM ? clean.substring(0, MAX_TEAM) : clean;
+    }
+
+    /** 队伍颜色只接受单个 Minecraft 颜色码字符，非法值回落缺省码。 */
+    private static String sanitizeColor(String raw) {
+        if (raw == null || raw.length() != 1) return DEFAULT_TEAM_COLOR;
+        char c = Character.toLowerCase(raw.charAt(0));
+        boolean ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+                || c == 'k' || c == 'l' || c == 'm' || c == 'n' || c == 'o' || c == 'r';
+        return ok ? String.valueOf(c) : DEFAULT_TEAM_COLOR;
     }
 
     /** 后端拒绝 § 与控制字符且限长；按整码点追加，避免产生孤立代理对。 */
