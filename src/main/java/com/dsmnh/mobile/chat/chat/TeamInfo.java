@@ -12,15 +12,20 @@ import com.dsmnh.mobile.chat.HorizonChat;
 import com.dsmnh.mobile.chat.config.Config;
 
 /**
- * 玩家所属的 ServerUtilities 团队。
+ * 玩家所属的队伍信息，优先取官方队伍（GTNHLib），回落到 ServerUtilities。
  *
- * <p>1.7.10 的团队系统在 ServerUtilities 里（FTBUtilities 的 1.7.10 backport），
+ * <p>1.7.10 的旧团队系统在 ServerUtilities 里（FTBUtilities 的 1.7.10 backport），
  * 没有任何跨模组的事件可以监听，只能反射查：
  * {@code Universe.getPlayer(...).team} → {@code ForgeTeam.getTitle() / getDesc() / getHighestStatus(...)}。
  *
- * <p>没装 ServerUtilities 时整体停用，返回 null，聊天照常渲染（只是没有队伍前缀）。
+ * <p>GTNH 2.9.1 起官方队伍在 GTNHLib：{@code com.gtnewhorizon.gtnhlib.teams.TeamManager}
+ * 管理 {@code Team}（owners / officers / members 三个 UUID 集合）。两套系统互不同步
+ * （见验收报告「SU 与 GTNHLib 是两套独立系统」），因此这里先查官方队伍，
+ * 命中即用它渲染并标注来源 {@code official}，未命中才回落 ServerUtilities（{@code su}）。
  *
- * <p>按 UUID 缓存几秒：团队名和职位变化不频繁，而每条聊天都反射查询开销过大。
+ * <p>两个模组都没装时整体停用，返回 null，聊天照常渲染（只是没有队伍前缀）。
+ *
+ * <p>按 UUID 缓存几秒：队伍名和职位变化不频繁，而每条聊天都反射查询开销过大。
  */
 public final class TeamInfo {
 
@@ -34,14 +39,25 @@ public final class TeamInfo {
         public final String rank;
         /** 队伍颜色码字符（{@code 9} / {@code b} …），给 {@code {teamcolor}} 用 */
         public final String color;
+        /**
+         * 队伍来源（契约 1.6.5 chat.relay 尾部追加）：{@code official} 官方队伍（GTNHLib）、
+         * {@code su} ServerUtilities。手机端据此区分两套系统，避免同名队伍混淆。
+         */
+        public final String source;
 
-        Info(String name, String desc, String rank, String color) {
+        Info(String name, String desc, String rank, String color, String source) {
             this.name = name;
             this.desc = desc;
             this.rank = rank;
             this.color = color == null || color.isEmpty() ? DEFAULT_COLOR : color;
+            this.source = source;
         }
     }
+
+    /** 来源取值：官方队伍（GTNHLib） */
+    public static final String SOURCE_OFFICIAL = "official";
+    /** 来源取值：ServerUtilities */
+    public static final String SOURCE_SU = "su";
 
     /** 取不到队伍颜色时用的码：青色，暗背景上比 ServerUtilities 默认的深蓝清楚得多 */
     public static final String DEFAULT_COLOR = "b";
@@ -61,6 +77,16 @@ public final class TeamInfo {
     /** {@code ForgeTeam.getColor()} → EnumTeamColor；{@code EnumTeamColor.getColor()} → EnumChatFormatting */
     private static Method mGetColor;
     private static Method mColorFormatting;
+
+    /** GTNHLib 官方队伍：TeamManager.getTeamMap() → Team.isMember / getTeamName / getOwners … */
+    private static boolean officialChecked;
+    private static boolean officialAvailable;
+    private static Method mGetTeamMap;
+    private static Method mTeamIsMember;
+    private static Method mTeamGetName;
+    private static Method mTeamGetOwners;
+    private static Method mTeamGetOfficers;
+    private static Method mTeamGetMembers;
 
     private static final Map<UUID, Cached> CACHE = new ConcurrentHashMap<UUID, Cached>();
 
@@ -83,7 +109,33 @@ public final class TeamInfo {
 
     public static boolean available() {
         check();
-        return available;
+        return available || officialAvailable();
+    }
+
+    /** 官方队伍（GTNHLib）是否可用；与 ServerUtilities 独立判定，缺失只关闭那一层。 */
+    public static boolean officialAvailable() {
+        checkOfficial();
+        return officialAvailable;
+    }
+
+    private static synchronized void checkOfficial() {
+        if (officialChecked) return;
+        officialChecked = true;
+        try {
+            Class<?> manager = Class.forName("com.gtnewhorizon.gtnhlib.teams.TeamManager");
+            Class<?> team = Class.forName("com.gtnewhorizon.gtnhlib.teams.Team");
+            mGetTeamMap = manager.getMethod("getTeamMap");
+            mTeamIsMember = team.getMethod("isMember", UUID.class);
+            mTeamGetName = team.getMethod("getTeamName");
+            mTeamGetOwners = team.getMethod("getOwners");
+            mTeamGetOfficers = team.getMethod("getOfficers");
+            mTeamGetMembers = team.getMethod("getMembers");
+            officialAvailable = true;
+            HorizonChat.LOG.info("已接上 GTNHLib 官方队伍");
+        } catch (Throwable t) {
+            officialAvailable = false;
+            HorizonChat.LOG.info("未发现 GTNHLib 官方队伍，队伍前缀回退 ServerUtilities");
+        }
     }
 
     private static synchronized void check() {
@@ -139,16 +191,19 @@ public final class TeamInfo {
         }
     }
 
-    /** 取玩家所在团队；没有团队或没装模组返回 null */
+    /** 取玩家所在队伍；没有队伍或两套模组都没装返回 null。官方队伍优先。 */
     public static Info of(EntityPlayerMP player) {
         check();
-        if (!available || player == null) return null;
+        checkOfficial();
+        if (player == null) return null;
+        if (!available && !officialAvailable) return null;
         UUID id = player.getUniqueID();
         long now = System.currentTimeMillis();
         Cached cached = CACHE.get(id);
         if (cached != null && now - cached.at < TTL_MS) return cached.info;
 
-        Info info = resolve(player);
+        Info info = officialAvailable ? resolveOfficial(id) : null;
+        if (info == null && available) info = resolve(player);
         CACHE.put(id, new Cached(info, now));
         if (CACHE.size() > 512) {
             // 简单清理：只在明显变多时全清，团队信息本来就不该有这么多
@@ -157,6 +212,45 @@ public final class TeamInfo {
             }
         }
         return info;
+    }
+
+    /**
+     * 从 GTNHLib 官方队伍里取玩家所属队伍。
+     *
+     * <p>刻意不用 {@code TeamManager.getTeamByPlayer}：它缓存未命中时会对无队伍玩家
+     * 打一条 {@code Unable to find team for player} 的 error 日志，公屏每条消息都会触发。
+     * 这里直接遍历 {@code getTeamMap()}，只看 {@code isMember}。
+     *
+     * <p>官方队伍没有简介与颜色配置，{@code desc} 为空、{@code color} 用缺省码；
+     * 角色按 owners / officers / members 三集合判定，允许同一玩家同时是 owner 与 member。
+     */
+    private static Info resolveOfficial(UUID id) {
+        try {
+            Object map = mGetTeamMap.invoke(null);
+            if (!(map instanceof Map)) return null;
+            for (Object team : ((Map<?, ?>) map).values()) {
+                if (team == null) continue;
+                Object isMember = mTeamIsMember.invoke(team, id);
+                if (!Boolean.TRUE.equals(isMember)) continue;
+                String name = plain(mTeamGetName.invoke(team));
+                if (name.isEmpty()) return null;
+                String rank = "成员";
+                if (containsUuid(mTeamGetOwners.invoke(team), id)) rank = "队长";
+                else if (containsUuid(mTeamGetOfficers.invoke(team), id)) rank = "管理员";
+                return new Info(name, "", rank, DEFAULT_COLOR, SOURCE_OFFICIAL);
+            }
+            return null;
+        } catch (Throwable t) {
+            if (Config.debug) HorizonChat.LOG.warn("读取官方队伍失败", t);
+            return null;
+        }
+    }
+
+    private static boolean containsUuid(Object collection, UUID id) {
+        if (collection instanceof java.util.Collection) {
+            return ((java.util.Collection<?>) collection).contains(id);
+        }
+        return false;
     }
 
     private static Info resolve(EntityPlayerMP player) {
@@ -196,7 +290,7 @@ public final class TeamInfo {
                 }
             } catch (Throwable ignored) {}
 
-            return new Info(name, desc, rank, teamColor(team));
+            return new Info(name, desc, rank, teamColor(team), SOURCE_SU);
         } catch (Throwable t) {
             if (Config.debug) HorizonChat.LOG.warn("读取团队信息失败", t);
             return null;

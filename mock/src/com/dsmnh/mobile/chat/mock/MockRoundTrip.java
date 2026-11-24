@@ -67,6 +67,24 @@ public final class MockRoundTrip {
             RelayMessage.publicMessage(uuid, text, srv, "TeamApp01", "9").toJson().contains("\"team\":\"TeamApp01\""));
         check("无队伍 JSON 不含 team 字段", !message.toJson().contains("\"team\":"));
 
+        // 1.6.5 尾部追加：队伍来源随 team 一起出现，旧调用方不携带
+        Map<String, String> sourced = RelayMessage.publicMessage(
+            uuid, text, srv, "TeamApp01", "9", RelayMessage.TEAM_OFFICIAL).params();
+        check("1.6.5 载荷追加 teamSource=official", "official".equals(sourced.get("teamSource")));
+        check("1.6.5 有队伍时载荷键数为 7", sourced.size() == 7);
+        check("旧调用方不携带 teamSource", !tagged.containsKey("teamSource"));
+        check("来源只接受 official/su，其他值丢弃",
+            "".equals(RelayMessage.publicMessage(uuid, text, srv, "T", "9", "other").teamSource()));
+        check("无队伍时不带 teamSource",
+            !RelayMessage.publicMessage(uuid, text, srv, "", "", RelayMessage.TEAM_SU)
+                .params().containsKey("teamSource"));
+        check("SU 来源可表达",
+            "su".equals(RelayMessage.publicMessage(uuid, text, srv, "T", "9", RelayMessage.TEAM_SU)
+                .params().get("teamSource")));
+        check("队伍 JSON 含 teamSource",
+            RelayMessage.publicMessage(uuid, text, srv, "TeamApp01", "9", RelayMessage.TEAM_OFFICIAL)
+                .toJson().contains("\"teamSource\":\"official\""));
+
         check("后端接受一条 relay", backend.relayCount == 1);
         ChatEvent event = backend.lastEvent;
         check("后端产出 chat 流 msg 事件", event != null && "msg".equals(event.k));

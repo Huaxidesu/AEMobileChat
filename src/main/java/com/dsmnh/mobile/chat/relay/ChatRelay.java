@@ -90,7 +90,8 @@ public final class ChatRelay {
             final TeamInfo.Info team = TeamInfo.of(sender);
             final RelayMessage msg = RelayMessage.publicMessage(
                 sender.getUniqueID().toString(), message, Config.serverDisplay,
-                team == null ? "" : team.name, team == null ? "" : team.color);
+                team == null ? "" : team.name, team == null ? "" : team.color,
+                team == null ? "" : team.source);
             final byte[] frame = sink.needsGtcFrame()
                 ? buildGtcChatFrame(sender, message, ruleName, team) : null;
             if (sink.needsGtcFrame() && frame == null) return;
