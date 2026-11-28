@@ -1,12 +1,7 @@
 package com.huaxidesu.gtnchat.chat;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.InputStreamReader;
-import java.util.Collections;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 
@@ -18,41 +13,43 @@ import com.huaxidesu.gtnchat.config.Config;
 /**
  * 世界（维度）显示名解析。
  *
- * <p>名字按下面的顺序取第一个命中的：
+ * <p>名字存在主世界文件夹里，随存档走，换服务端目录不用重配：
+ * <ul>
+ *   <li>{@value #FILE_NAME}：按维度 ID 的通用世界名，用 {@code /gtchat world set} 维护；</li>
+ *   <li>{@value #HOME_FILE_NAME}：家园世界名，键是家园编号，用 {@code /gtchat home} 维护。</li>
+ * </ul>
+ *
+ * <p>显示名按下面的顺序取第一个命中的：
  * <ol>
- *   <li><b>Multiverse 的 alias</b>（{@code plugins/Multiverse-Core/worlds.yml}）——
- *       服主自己起的中文名，最权威；alias 和世界文件夹名一样时视为未设置；</li>
- *   <li><b>config 覆盖</b>（{@code world-names} 里的 {@code '70': 暮色森林}）；</li>
- *   <li><b>内置维度表</b>（按 dimid，覆盖原版 + GTNH 常用维度）；</li>
+ *   <li>家园世界先查家园名表（{@code PERSONAL_DIM_204} 查 204）；</li>
+ *   <li>世界名表里该维度的名字；</li>
+ *   <li>内置维度表（按 dimid）；</li>
+ *   <li>provider 英文名的中英对照表（外域、末地这类）；</li>
  *   <li>家园世界缺省显示为 {@code 家园 #180}；</li>
- *   <li>再回退到 provider 英文名，最后是世界文件夹名。</li>
+ *   <li>再回退到 provider 名，最后是世界文件夹名。</li>
  * </ol>
  *
- * <p>和 AEMobile 的 {@code metrics/WorldNames} 是同一套规则：两个模组各自实现一份，
- * 避免互相依赖；改规则时两边一起改。
+ * <p>原先这里读 Multiverse 的 {@code plugins/Multiverse-Core/worlds.yml} 取 alias，
+ * 那个插件下线后 alias 文件不再存在（Thermos 上本来也会被重写成空），
+ * 因此名字改由本模组自己保存。
  *
  * <p>线程：{@link #reloadIfChanged()} 在主线程每 tick 调一次（只 stat mtime），
  * {@link #display} 只读内存，网络线程渲染聊天时可以直接用。
  */
 public final class WorldNames {
 
-    private static final String MV_RELATIVE = "plugins/Multiverse-Core/worlds.yml";
-    /** PERSONAL_DIM_<n>：GTNH personalspace 的个人花园世界 */
-    private static final String PERSONAL_PREFIX = "PERSONAL_DIM";
+    /** 通用世界名文件：放在主世界文件夹下 */
+    public static final String FILE_NAME = "gtnchat-worlds.yml";
+    /** 家园世界名文件：放在主世界文件夹下，和通用表分开，避免服主误删 */
+    public static final String HOME_FILE_NAME = "gtnchat-homes.yml";
 
-    /**
-     * 世界文件夹名 → MV alias。
-     *
-     * <p>整体替换而不是原地 clear+putAll：这张表在主线程重建、在网络线程渲染聊天时读，
-     * 原地改会读到「清空了一半」的中间状态。volatile 替换保证读到的永远是完整的一份。
-     */
-    private static volatile Map<String, String> ALIAS = Collections.<String, String>emptyMap();
+    /** PERSONAL_DIM_<n>：GTNH personalspace 的个人花园世界，后缀就是它的维度 ID */
+    private static final String PERSONAL_PREFIX = "PERSONAL_DIM";
 
     /** 按 dimid 的内置中文名 */
     private static final Map<Integer, String> BY_DIM = new HashMap<Integer, String>();
-
-    private static File aliasFile;
-    private static long aliasMtime = -1L;
+    /** provider 英文名（小写）→ 中文名，覆盖没进内置表、但名字固定的模组维度 */
+    private static final Map<String, String> BY_PROVIDER = new HashMap<String, String>();
 
     static {
         BY_DIM.put(-1, "下界");
@@ -61,18 +58,75 @@ public final class WorldNames {
         BY_DIM.put(7, "暮色森林");
         BY_DIM.put(-100, "深空");
         BY_DIM.put(-112, "深渊");
+
+        // 神秘时代及其附属
+        BY_PROVIDER.put("outer lands", "外域");
+        BY_PROVIDER.put("the outer lands", "外域");
+        BY_PROVIDER.put("eldritch", "外域");
+        // 神秘视界 / 神秘进阶等附属
+        BY_PROVIDER.put("mirror", "镜像世界");
+        BY_PROVIDER.put("pocket plane", "口袋位面");
+        BY_PROVIDER.put("spirit world", "灵魂世界");
+        BY_PROVIDER.put("torment", "折磨之地");
+        BY_PROVIDER.put("bedrock", "基岩世界");
+        BY_PROVIDER.put("underdark", "幽暗地域");
+        BY_PROVIDER.put("the last millenium", "终末千年");
+        BY_PROVIDER.put("last millenium", "终末千年");
+        BY_PROVIDER.put("dimensiondarkworld", "暗黑世界");
+        BY_PROVIDER.put("spectreworld", "幽灵世界");
+        // 原版英文名
+        BY_PROVIDER.put("nether", "下界");
+        BY_PROVIDER.put("overworld", "主世界");
+        BY_PROVIDER.put("the end", "末地");
+        BY_PROVIDER.put("end", "末地");
+        BY_PROVIDER.put("twilight forest", "暮色森林");
+        BY_PROVIDER.put("the twilight forest", "暮色森林");
     }
+
+    private static final String WORLDS_HEADER =
+        "# 世界显示名。本文件随存档保存在主世界文件夹里，换服务端目录时不用重新配。\n"
+            + "#\n"
+            + "# 键是维度 ID（负数表示下界这类特殊维度），值是聊天里显示的名字。\n"
+            + "# 没写在这里的世界按内置维度表显示；家园世界另有 gtnchat-homes.yml。\n"
+            + "# 在游戏里用 /gtchat world set 命名；命令会按维度排序重写本文件，\n"
+            + "# 手工添加的条目会保留，手工添加的注释不会。\n";
+
+    private static final String HOMES_HEADER =
+        "# 家园世界的显示名。键是家园编号（家园 #180 的 180），值是聊天里显示的名字。\n"
+            + "#\n"
+            + "# 用 /gtchat home <编号> <名字> 维护；没写在这里的家园显示为「家园 #编号」。\n"
+            + "# 命令会按编号排序重写本文件，手工添加的条目会保留，手工添加的注释不会。\n";
+
+    private static final NameFile WORLDS = new NameFile(FILE_NAME, WORLDS_HEADER, "worlds");
+    private static final NameFile HOMES = new NameFile(HOME_FILE_NAME, HOMES_HEADER, "homes");
 
     private WorldNames() {}
 
-    /** 服务端启动时定位 MV 配置文件 */
-    public static void init(File serverRoot) {
+    /** 服务端启动时定位名字文件；{@code worldDir} 是主世界文件夹。 */
+    public static void init(File worldDir) {
         try {
-            aliasFile = serverRoot == null ? null : new File(serverRoot, MV_RELATIVE);
+            WORLDS.bind(worldDir);
+            HOMES.bind(worldDir);
         } catch (Throwable t) {
-            aliasFile = null;
+            WORLDS.bind(null);
+            HOMES.bind(null);
         }
-        aliasMtime = -1L;
+        // 旧配置里的 world-names 只在文件还不存在时搬一次，之后不再读取
+        try {
+            int moved = WORLDS.importLegacy(Config.worldNames);
+            if (moved > 0) {
+                GTNHChat.LOG.info("已把 config.yml 的 world-names 迁移到 " + WORLDS.filePath()
+                    + "（" + moved + " 条），原配置节可以删除");
+            }
+        } catch (Throwable t) {
+            GTNHChat.LOG.warn("迁移 world-names 失败", t);
+        }
+        WORLDS.createIfMissing();
+        HOMES.createIfMissing();
+        WORLDS.reload();
+        HOMES.reload();
+        GTNHChat.LOG.info("世界名: " + WORLDS.count() + " 条，家园名: " + HOMES.count()
+            + " 条，文件 " + WORLDS.filePath());
     }
 
     /** 玩家当前世界的显示名；任何一层命中就返回，不会返回 null */
@@ -91,18 +145,54 @@ public final class WorldNames {
         }
     }
 
+    /**
+     * 玩家当前世界的原始标识，给悬停提示用：家园世界返回存档目录名
+     * （{@code PERSONAL_DIM_180}），主世界返回 {@code world}，其它维度返回
+     * provider 的存档目录名，没有单独目录时是 {@code DIM<维度>}。
+     *
+     * <p>取不出时返回空串 —— 悬停里少一行比显示一个占位符好。
+     */
+    public static String ofId(EntityPlayerMP player) {
+        if (player == null) return "";
+        try {
+            String folder = player.worldObj.provider.getSaveFolder();
+            if (folder != null && !folder.isEmpty()) return folder;
+            return describeWorldId(player.worldObj.provider.dimensionId);
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /**
+     * 维度 ID 对应的原始目录名。
+     *
+     * <p>沿用 Minecraft 自己的命名：主世界是 {@code world}，其它维度是 {@code DIM<维度>}
+     * （provider 有存档目录时用那个目录名，家园世界即 {@code PERSONAL_DIM_<编号>}）。
+     */
+    public static String describeWorldId(int dim) {
+        return dim == 0 ? "world" : "DIM" + dim;
+    }
+
     /** 解析显示名；任何一层命中就返回，不会返回 null */
     public static String display(String worldName, int dim, String provider) {
         String raw = worldName == null ? "" : worldName;
 
-        String alias = ALIAS.get(raw);
-        if (alias != null && !alias.isEmpty() && !alias.equals(raw)) return alias;
+        if (isPersonal(raw)) {
+            Integer home = homeNumber(raw, dim);
+            if (home != null) {
+                String homeName = HOMES.nameOf(home);
+                if (homeName != null && !homeName.isEmpty()) return homeName;
+            }
+        }
 
-        String cfg = Config.worldNames.get(dim);
-        if (cfg != null && !cfg.isEmpty()) return cfg;
+        String named = WORLDS.nameOf(dim);
+        if (named != null && !named.isEmpty()) return named;
 
         String byDim = BY_DIM.get(dim);
         if (byDim != null) return byDim;
+
+        String byProvider = provider == null ? null : BY_PROVIDER.get(provider.trim().toLowerCase(Locale.ROOT));
+        if (byProvider != null) return byProvider;
 
         if (isPersonal(raw)) {
             int cut = raw.lastIndexOf('_');
@@ -118,111 +208,91 @@ public final class WorldNames {
         return worldName != null && worldName.startsWith(PERSONAL_PREFIX);
     }
 
+    /**
+     * 家园编号：优先取文件夹名后缀（{@code PERSONAL_DIM_204} → 204），
+     * 拿不到时退回维度 ID（personalspace 的存档目录就是按维度 ID 命名的）。
+     */
+    public static Integer homeNumber(String worldName, int dim) {
+        if (worldName != null && worldName.startsWith(PERSONAL_PREFIX)) {
+            int cut = worldName.lastIndexOf('_');
+            if (cut >= 0 && cut + 1 < worldName.length()) {
+                Integer n = NameFile.toInt(worldName.substring(cut + 1));
+                if (n != null) return n;
+            }
+        }
+        return Integer.valueOf(dim);
+    }
+
+    // ---------------------------------------------------------------- 世界名
+
+    public static String worldsFile() {
+        return WORLDS.filePath();
+    }
+
+    public static int worldCount() {
+        return WORLDS.count();
+    }
+
+    public static Map<Integer, String> worlds() {
+        return WORLDS.snapshot();
+    }
+
+    public static String worldNameOf(int dim) {
+        return WORLDS.nameOf(dim);
+    }
+
+    public static boolean setWorld(int dim, String name) {
+        return WORLDS.setName(dim, name);
+    }
+
+    public static boolean removeWorld(int dim) {
+        return WORLDS.removeName(dim);
+    }
+
+    // ---------------------------------------------------------------- 家园名
+
+    public static String homesFile() {
+        return HOMES.filePath();
+    }
+
+    public static int homeCount() {
+        return HOMES.count();
+    }
+
+    public static Map<Integer, String> homes() {
+        return HOMES.snapshot();
+    }
+
+    public static String homeNameOf(int number) {
+        return HOMES.nameOf(number);
+    }
+
+    public static boolean setHome(int number, String name) {
+        return HOMES.setName(number, name);
+    }
+
+    public static boolean removeHome(int number) {
+        return HOMES.removeName(number);
+    }
+
+    /** 最近一次写入失败的原因，成功时为 null */
+    public static String lastError() {
+        String e = WORLDS.lastError;
+        return e != null ? e : HOMES.lastError;
+    }
+
     /** 文件变了才重新解析（每 tick stat 一次，成本可忽略） */
     public static void reloadIfChanged() {
-        File f = aliasFile;
-        if (f == null || !f.isFile()) return;
-        long mtime = f.lastModified();
-        if (mtime == aliasMtime) return;
-        aliasMtime = mtime;
-        try {
-            Map<String, String> parsed = parse(f);
-            ALIAS = Collections.unmodifiableMap(parsed);
-            if (Config.debug) GTNHChat.LOG.info("Multiverse 世界别名: " + parsed.size() + " 条");
-        } catch (Throwable t) {
-            GTNHChat.LOG.warn("读取 Multiverse 世界别名失败", t);
-        }
+        WORLDS.reloadIfChanged();
+        HOMES.reloadIfChanged();
     }
 
-    public static int aliasCount() {
-        return ALIAS.size();
+    /** 把命令参数解析成维度 ID（接受 180、#180、'180'），失败返回 null */
+    public static Integer toDim(String text) {
+        return NameFile.toInt(text);
     }
 
-    /**
-     * 极简 YAML 解析：只认 {@code worlds:} 下面 2 空格缩进的 {@code <世界名>:} 和
-     * 4 空格缩进的 {@code alias:}。MV 写的格式固定，不需要通用 YAML 解析器。
-     */
-    private static Map<String, String> parse(File file) throws Exception {
-        Map<String, String> out = new LinkedHashMap<String, String>();
-        BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), "UTF-8"));
-        try {
-            boolean inWorlds = false;
-            String current = null;
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (line.isEmpty() || line.charAt(0) == '#') continue;
-                if (!inWorlds) {
-                    if (line.trim().equals("worlds:")) inWorlds = true;
-                    continue;
-                }
-                int indent = 0;
-                while (indent < line.length() && line.charAt(indent) == ' ') indent++;
-                String body = line.trim();
-                if (indent == 0) {
-                    inWorlds = false;
-                    current = null;
-                    continue;
-                }
-                if (indent == 2 && body.endsWith(":")) {
-                    current = body.substring(0, body.length() - 1).trim();
-                    continue;
-                }
-                if (current != null && indent == 4 && body.startsWith("alias:")) {
-                    String value = unquote(body.substring(6).trim());
-                    if (!value.isEmpty()) out.put(current, value);
-                }
-            }
-        } finally {
-            reader.close();
-        }
-        return out;
-    }
-
-    private static String unquote(String s) {
-        if (s.length() >= 2) {
-            char a = s.charAt(0);
-            char b = s.charAt(s.length() - 1);
-            if ((a == '\'' && b == '\'') || (a == '"' && b == '"')) s = s.substring(1, s.length() - 1);
-        }
-        return unescape(s);
-    }
-
-    /**
-     * 还原 YAML 双引号里的转义。
-     *
-     * <p>MV 用 SnakeYAML 写文件，中文默认写成 {@code "\u534E\u6EAA\u5C9B"} 这种转义形式；
-     * 只去引号的话拿到的是字面量 {@code \u534E}，别名永远匹配不上真实世界名 ——
-     * 表现就是「服主改了世界名，聊天里还是『家园 #180』」。
-     */
-    private static String unescape(String s) {
-        if (s.indexOf('\\') < 0) return s;
-        StringBuilder sb = new StringBuilder(s.length());
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c != '\\' || i + 1 >= s.length()) {
-                sb.append(c);
-                continue;
-            }
-            char n = s.charAt(i + 1);
-            if (n == 'u' && i + 5 < s.length()) {
-                try {
-                    sb.append((char) Integer.parseInt(s.substring(i + 2, i + 6), 16));
-                    i += 5;
-                    continue;
-                } catch (NumberFormatException ignored) {
-                    // 不是合法转义，原样保留
-                }
-            } else if (n == '\\' || n == '"' || n == '\'') {
-                sb.append(n);
-                i++;
-                continue;
-            }
-            sb.append(c);
-        }
-        return sb.toString();
-    }
-
-    /** 供调试用：当前世界名的小写化比对（保留给以后加英文表） */
+    /** 供调试用：当前世界名的小写化比对 */
     static String lower(String s) {
         return s == null ? "" : s.toLowerCase(Locale.ROOT);
     }

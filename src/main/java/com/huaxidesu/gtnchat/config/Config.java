@@ -34,6 +34,7 @@ public final class Config {
     public static int chatHeads = CHAT_HEADS_AUTO;
     public static final List<Rule> rules = new ArrayList<Rule>();
     public static final Map<String, Style> styles = new LinkedHashMap<String, Style>();
+    /** 旧版本的世界名配置；只在首次启动迁移到世界文件夹时读取一次，不参与显示 */
     public static final Map<Integer, String> worldNames = new LinkedHashMap<Integer, String>();
 
     public static boolean relayEnabled = true;

@@ -1,10 +1,12 @@
 # 聊天片段样式
 #
 # layout 里的 {名字} 会先在这里找同名片段；找不到再按内置占位符处理：
-#   {server}  服务器显示名
-#   {world}   世界名
-#   {player}  玩家名
-#   {message} 玩家说的话
+#   {server}   服务器显示名
+#   {world}    世界名
+#   {player}   玩家名
+#   {message}  玩家说的话
+#   {worldid}  世界的原始标识（存档目录名，如 PERSONAL_DIM_180 / DIM35 / world），只给悬停用
+#   {worlddim} 世界对应的数字（家园编号或维度 ID），只给悬停用
 #
 # text   显示文本，支持 & 颜色码和上面的内置占位符
 # hover  悬停提示，可以写多行
@@ -22,7 +24,9 @@ server:
 world:
   text: '&6[&e{world}&6]'
   hover:
-    - '&7所在世界: &f{world}'
+    - '&6当前所在位置:'
+    - '&6世界: &f{world}'
+    - '&8维度标识: &7{worldid}'
 
 # 队伍名，放在人名前面。没有队伍时整段不渲染（不会留下空括号）。
 #   {team}      队伍名

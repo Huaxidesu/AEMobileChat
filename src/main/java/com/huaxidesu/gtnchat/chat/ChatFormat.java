@@ -102,6 +102,14 @@ public final class ChatFormat {
 
         public String player = "";
         public String world = "";
+        /**
+         * 世界的原始标识，只给悬停提示用：家园世界是存档目录名
+         * （{@code PERSONAL_DIM_180}），主世界是 {@code world}，没单独目录的维度是 {@code DIM35}。
+         * 跨服消息的发送端只传显示名，这个字段为空。
+         */
+        public String worldId = "";
+        /** 世界对应的数字（家园编号或维度 ID），只给悬停提示用；空串表示未知 */
+        public String worldDim = "";
         public String server = "";
         public String message = "";
         /** 玩家所在团队的名字；空串表示没有团队，{team} 会渲染成空 */
@@ -323,11 +331,22 @@ public final class ChatFormat {
         return true;
     }
 
+    /**
+     * 把悬停配置拼成一个多行组件。
+     *
+     * <p>整行占位符都解析成空（例如跨服消息没有 {worldid}）时跳过这一行，
+     * 否则悬停框里会多出一条空白；配置里手写的空串仍保留，那是用来分隔段落的。
+     */
     private static IChatComponent hover(List<String> lines, Ctx ctx) {
         ChatComponentText root = new ChatComponentText("");
-        for (int i = 0; i < lines.size(); i++) {
-            if (i > 0) root.appendSibling(new ChatComponentText("\n"));
-            McText.append(root, expand(lines.get(i), ctx, false));
+        boolean first = true;
+        for (String template : lines) {
+            String value = expand(template, ctx, false);
+            // 占位符解析成空时只剩下颜色码（"&8{worldid}" 会留下 "&8"），一并当作空行跳过
+            if (template != null && !template.isEmpty() && !hasVisible(value)) continue;
+            if (!first) root.appendSibling(new ChatComponentText("\n"));
+            first = false;
+            McText.append(root, value);
         }
         return root;
     }
@@ -369,12 +388,14 @@ public final class ChatFormat {
     private static boolean isBuiltin(String key) {
         return "server".equals(key) || "world".equals(key) || "player".equals(key)
                 || "team".equals(key) || "teamdesc".equals(key) || "teamrank".equals(key)
-                || "teamcolor".equals(key);
+                || "teamcolor".equals(key) || "worldid".equals(key) || "worlddim".equals(key);
     }
 
     private static String builtin(String key, Ctx ctx) {
         if ("server".equals(key)) return clean(ctx.server);
         if ("world".equals(key)) return clean(ctx.world);
+        if ("worldid".equals(key)) return clean(ctx.worldId);
+        if ("worlddim".equals(key)) return clean(ctx.worldDim);
         if ("player".equals(key)) return clean(ctx.player);
         if ("team".equals(key)) return clean(ctx.team);
         if ("teamdesc".equals(key)) return clean(ctx.teamDesc);

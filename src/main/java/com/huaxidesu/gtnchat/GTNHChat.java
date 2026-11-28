@@ -68,12 +68,35 @@ public class GTNHChat {
     @Mod.EventHandler
     public void serverStarting(FMLServerStartingEvent event) {
         event.registerServerCommand(new CommandGTNH());
-        // Multiverse 的 worlds.yml 相对服务端根目录，启动时定位一次
+        // 世界名文件放在主世界文件夹里（随存档走），启动时定位一次
         try {
-            WorldNames.init(event.getServer().getFile("."));
+            WorldNames.init(worldDirectory(event.getServer()));
         } catch (Throwable t) {
             WorldNames.init(null);
         }
+    }
+
+    /**
+     * 主世界文件夹：{@code server.properties} 的 {@code level-name} 目录。
+     *
+     * <p>{@code getFile(level-name)} 返回的路径带 {@code ./}，命令回显与日志里会多出一层，
+     * 因此再规范化一次；取不到时退回主世界存档目录。
+     */
+    private static File worldDirectory(MinecraftServer server) {
+        if (server == null) return null;
+        try {
+            String name = server.getFolderName();
+            if (name != null && !name.isEmpty()) {
+                File dir = server.getFile(name);
+                if (dir != null) return dir.getCanonicalFile();
+            }
+        } catch (Throwable ignored) {}
+        try {
+            if (server.worldServers != null && server.worldServers.length > 0 && server.worldServers[0] != null) {
+                return server.worldServers[0].getSaveHandler().getWorldDirectory();
+            }
+        } catch (Throwable ignored) {}
+        return null;
     }
 
     // ------------------------------------------------------------ 事件
@@ -94,6 +117,9 @@ public class GTNHChat {
                 ChatFormat.Ctx ctx = new ChatFormat.Ctx();
                 ctx.player = player.getCommandSenderName();
                 ctx.world = ChatFormat.worldName(player);
+                // 悬停里显示原始标识，玩家报「我在哪个世界」时能对上文件夹名
+                ctx.worldId = WorldNames.ofId(player);
+                ctx.worldDim = String.valueOf(player.worldObj.provider.dimensionId);
                 ctx.server = Config.serverDisplay;
                 ctx.message = message;
                 ctx.keepClick = true;

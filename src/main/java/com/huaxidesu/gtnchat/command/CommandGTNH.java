@@ -3,6 +3,7 @@ package com.huaxidesu.gtnchat.command;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import net.minecraft.command.ICommand;
 import net.minecraft.command.ICommandSender;
@@ -19,6 +20,7 @@ import com.huaxidesu.gtnchat.bridge.MobileBridge;
 import com.huaxidesu.gtnchat.chat.ChatFormat;
 import com.huaxidesu.gtnchat.chat.ChatHeads;
 import com.huaxidesu.gtnchat.chat.TeamInfo;
+import com.huaxidesu.gtnchat.chat.WorldNames;
 import com.huaxidesu.gtnchat.config.Config;
 import com.huaxidesu.gtnchat.config.Rule;
 import com.huaxidesu.gtnchat.nei.NeiLink;
@@ -29,7 +31,7 @@ import com.huaxidesu.gtnchat.relay.ChatRelay;
 /** {@code /gtchat}：重载配置、查看状态、在没人聊天时造几条消息做验证。 */
 public class CommandGTNH implements ICommand {
 
-    private static final List<String> SUB = Arrays.asList("reload", "version", "status", "test");
+    private static final List<String> SUB = Arrays.asList("reload", "version", "status", "world", "home", "test");
 
     @Override
     public String getCommandName() {
@@ -38,7 +40,7 @@ public class CommandGTNH implements ICommand {
 
     @Override
     public String getCommandUsage(ICommandSender sender) {
-        return "/gtchat reload | version | status | test <chat|achievement|relay|nei|item> ...";
+        return "/gtchat reload | version | status | world | home | test <chat|achievement|relay|nei|item> ...";
     }
 
     @Override
@@ -81,11 +83,191 @@ public class CommandGTNH implements ICommand {
             reply(sender, "聊天头像兼容: " + ChatHeads.describe());
             return;
         }
+        if ("world".equals(sub)) {
+            world(sender, args);
+            return;
+        }
+        if ("home".equals(sub)) {
+            home(sender, args);
+            return;
+        }
         if ("test".equals(sub)) {
             test(sender, args);
             return;
         }
         reply(sender, getCommandUsage(sender));
+    }
+
+    /**
+     * {@code /gtchat world}：维护通用世界名。
+     *
+     * <p>名字存在主世界文件夹的 {@value com.huaxidesu.gtnchat.chat.WorldNames#FILE_NAME} 里，随存档走；
+     * Multiverse 下线后这是唯一的改名入口，因此只保留管理员可用（命令本身要求 op 等级 2）。
+     */
+    private void world(ICommandSender sender, String[] args) {
+        String usage = "/gtchat world [list] | set <维度> <名字> | remove <维度> | here [名字]";
+        String action = args.length > 1 ? args[1].toLowerCase() : "list";
+        if ("list".equals(action)) {
+            reply(sender, "世界名文件: " + WorldNames.worldsFile());
+            Map<Integer, String> all = WorldNames.worlds();
+            if (all.isEmpty()) {
+                reply(sender, "还没有命名任何世界，用 /gtchat world set <维度> <名字> 添加");
+                return;
+            }
+            StringBuilder sb = new StringBuilder();
+            for (Map.Entry<Integer, String> e : all.entrySet()) {
+                if (sb.length() > 0) sb.append('，');
+                sb.append(e.getKey()).append('=').append(e.getValue());
+            }
+            reply(sender, "已命名 " + all.size() + " 个世界: " + sb);
+            return;
+        }
+        if ("set".equals(action)) {
+            if (args.length < 4) {
+                reply(sender, "用法: /gtchat world set <维度> <名字>");
+                return;
+            }
+            Integer dim = WorldNames.toDim(args[2]);
+            if (dim == null) {
+                reply(sender, "维度必须是整数，例如 0、-1、180（收到 " + args[2] + "）");
+                return;
+            }
+            String name = join(args, 3);
+            if (WorldNames.setWorld(dim.intValue(), name)) {
+                reply(sender, "维度 " + dim + " 已命名为「" + WorldNames.worldNameOf(dim) + "」");
+            } else {
+                reply(sender, "命名失败: " + WorldNames.lastError());
+            }
+            return;
+        }
+        if ("remove".equals(action)) {
+            if (args.length < 3) {
+                reply(sender, "用法: /gtchat world remove <维度>");
+                return;
+            }
+            Integer dim = WorldNames.toDim(args[2]);
+            if (dim == null) {
+                reply(sender, "维度必须是整数，例如 0、-1、180（收到 " + args[2] + "）");
+                return;
+            }
+            if (WorldNames.removeWorld(dim.intValue())) {
+                reply(sender, "已删除维度 " + dim + " 的命名，恢复默认显示");
+            } else {
+                reply(sender, "删除失败: " + WorldNames.lastError());
+            }
+            return;
+        }
+        if ("here".equals(action)) {
+            EntityPlayerMP player = sender instanceof EntityPlayerMP ? (EntityPlayerMP) sender : null;
+            if (player == null) {
+                reply(sender, "here 需要在游戏里执行");
+                return;
+            }
+            int dim = player.worldObj.provider.dimensionId;
+            if (args.length >= 3) {
+                String name = join(args, 2);
+                if (WorldNames.setWorld(dim, name)) {
+                    reply(sender, "当前维度 " + dim + " 已命名为「" + WorldNames.worldNameOf(dim) + "」");
+                } else {
+                    reply(sender, "命名失败: " + WorldNames.lastError());
+                }
+                return;
+            }
+            String named = WorldNames.worldNameOf(dim);
+            String shown = com.huaxidesu.gtnchat.chat.ChatFormat.worldName(player);
+            String id = com.huaxidesu.gtnchat.chat.WorldNames.ofId(player);
+            reply(sender, "当前维度 " + dim + "，显示名「" + shown + "」"
+                + (named != null ? "（来自世界名文件）" : "（未命名，来自内置维度表或后备规则）"));
+            reply(sender, "原始标识: " + (id.isEmpty() ? "读不到" : id) + "，鼠标悬停世界名可见");
+            return;
+        }
+        reply(sender, usage);
+    }
+
+    /**
+     * {@code /gtchat home}：维护家园世界名。
+     *
+     * <p>家园世界的名字单独存 {@value com.huaxidesu.gtnchat.chat.WorldNames#HOME_FILE_NAME}，
+     * 键是家园编号而不是维度 ID —— 家园被重建后维度 ID 会变，编号才是玩家认得的。
+     */
+    private void home(ICommandSender sender, String[] args) {
+        String usage = "/gtchat home [list] | <编号> <名字> | set <编号> <名字> | remove <编号> | here [名字]";
+        String action = args.length > 1 ? args[1].toLowerCase() : "list";
+        if ("list".equals(action)) {
+            reply(sender, "家园名文件: " + WorldNames.homesFile());
+            Map<Integer, String> all = WorldNames.homes();
+            if (all.isEmpty()) {
+                reply(sender, "还没有命名任何家园，用 /gtchat home <编号> <名字> 添加");
+                return;
+            }
+            StringBuilder sb = new StringBuilder();
+            for (Map.Entry<Integer, String> e : all.entrySet()) {
+                if (sb.length() > 0) sb.append('，');
+                sb.append(e.getKey()).append('=').append(e.getValue());
+            }
+            reply(sender, "已命名 " + all.size() + " 个家园: " + sb);
+            return;
+        }
+        if ("remove".equals(action)) {
+            if (args.length < 3) {
+                reply(sender, "用法: /gtchat home remove <编号>");
+                return;
+            }
+            Integer num = WorldNames.toDim(args[2]);
+            if (num == null) {
+                reply(sender, "家园编号必须是整数，例如 180（收到 " + args[2] + "）");
+                return;
+            }
+            if (WorldNames.removeHome(num.intValue())) {
+                reply(sender, "已删除家园 #" + num + " 的命名，恢复默认显示");
+            } else {
+                reply(sender, "删除失败: " + WorldNames.lastError());
+            }
+            return;
+        }
+        if ("here".equals(action)) {
+            EntityPlayerMP player = sender instanceof EntityPlayerMP ? (EntityPlayerMP) sender : null;
+            if (player == null) {
+                reply(sender, "here 需要在游戏里执行");
+                return;
+            }
+            String folder = player.worldObj.provider.getSaveFolder();
+            if (folder == null || folder.isEmpty()) folder = player.worldObj.getWorldInfo().getWorldName();
+            if (!WorldNames.isPersonal(folder)) {
+                reply(sender, "当前不在家园世界（" + com.huaxidesu.gtnchat.chat.ChatFormat.worldName(player) + "）");
+                return;
+            }
+            Integer num = WorldNames.homeNumber(folder, player.worldObj.provider.dimensionId);
+            if (args.length >= 3) {
+                String name = join(args, 2);
+                if (WorldNames.setHome(num.intValue(), name)) {
+                    reply(sender, "家园 #" + num + " 已命名为「" + WorldNames.homeNameOf(num) + "」");
+                } else {
+                    reply(sender, "命名失败: " + WorldNames.lastError());
+                }
+                return;
+            }
+            String named = WorldNames.homeNameOf(num);
+            reply(sender, "当前家园 #" + num + "，显示名「" + com.huaxidesu.gtnchat.chat.ChatFormat.worldName(player) + "」"
+                + (named != null ? "（来自家园名文件）" : "（未命名，显示为 家园 #编号）"));
+            return;
+        }
+        // 省略 set 的写法：/gtchat home <编号> <名字>
+        if (args.length >= 3) {
+            Integer num = WorldNames.toDim("set".equals(action) ? args[2] : args[1]);
+            String name = join(args, "set".equals(action) ? 3 : 2);
+            if (num == null) {
+                reply(sender, "家园编号必须是整数，例如 180（收到 " + ("set".equals(action) ? args[2] : args[1]) + "）");
+                return;
+            }
+            if (WorldNames.setHome(num.intValue(), name)) {
+                reply(sender, "家园 #" + num + " 已命名为「" + WorldNames.homeNameOf(num) + "」");
+            } else {
+                reply(sender, "命名失败: " + WorldNames.lastError());
+            }
+            return;
+        }
+        reply(sender, usage);
     }
 
     private void test(ICommandSender sender, String[] args) {
@@ -102,6 +284,8 @@ public class CommandGTNH implements ICommand {
                 ChatFormat.Ctx ctx = new ChatFormat.Ctx();
                 ctx.player = "Steve";
                 ctx.world = "主世界";
+                ctx.worldId = com.huaxidesu.gtnchat.chat.WorldNames.describeWorldId(0);
+                ctx.worldDim = "0";
                 ctx.server = Config.serverDisplay;
                 ctx.message = ChatFormat.sanitize(text);
                 ctx.keepClick = true;
@@ -186,6 +370,14 @@ public class CommandGTNH implements ICommand {
                 text = join(args, 2);
             }
             ChatFormat.Ctx ctx = sample();
+            // 玩家执行时用他自己的位置，才能核对家园世界的原始标识与悬停内容
+            EntityPlayerMP self = asPlayer(sender);
+            if (self != null) {
+                ctx.player = self.getCommandSenderName();
+                ctx.world = ChatFormat.worldName(self);
+                ctx.worldId = com.huaxidesu.gtnchat.chat.WorldNames.ofId(self);
+                ctx.worldDim = String.valueOf(self.worldObj.provider.dimensionId);
+            }
             ctx.message = ChatFormat.sanitize(text);
             IChatComponent line = ChatFormat.render(ctx, rule != null ? rule : (Config.rules.isEmpty() ? null : Config.rules.get(Config.rules.size() - 1)));
             String json = com.huaxidesu.gtnchat.util.Reflect.toJson(line);
@@ -219,6 +411,8 @@ public class CommandGTNH implements ICommand {
         ChatFormat.Ctx ctx = new ChatFormat.Ctx();
         ctx.player = "Steve";
         ctx.world = "主世界";
+        ctx.worldId = com.huaxidesu.gtnchat.chat.WorldNames.describeWorldId(0);
+        ctx.worldDim = "0";
         ctx.server = Config.serverDisplay;
         ctx.message = "hello world";
         ctx.keepClick = true;
@@ -264,6 +458,8 @@ public class CommandGTNH implements ICommand {
         ChatFormat.Ctx ctx = new ChatFormat.Ctx();
         ctx.player = player.getCommandSenderName();
         ctx.world = ChatFormat.worldName(player);
+        ctx.worldId = com.huaxidesu.gtnchat.chat.WorldNames.ofId(player);
+        ctx.worldDim = String.valueOf(player.worldObj.provider.dimensionId);
         ctx.server = Config.serverDisplay;
         ctx.message = ChatFormat.sanitize(message);
         ctx.keepClick = true;
@@ -308,7 +504,10 @@ public class CommandGTNH implements ICommand {
                 sb.append("(click=").append(style.getChatClickEvent().getAction()).append(':')
                     .append(style.getChatClickEvent().getValue()).append(')');
             }
-            if (style.getChatHoverEvent() != null) sb.append("(hover)");
+            // 悬停里是多行文字，逐行摊平后括号显示，便于在控制台核对排版
+            if (style.getChatHoverEvent() != null) {
+                sb.append("(hover=").append(describe(style.getChatHoverEvent().getValue())).append(')');
+            }
         }
         for (Object child : node.getSiblings()) {
             if (child instanceof IChatComponent) describe((IChatComponent) child, sb);
@@ -336,6 +535,12 @@ public class CommandGTNH implements ICommand {
         }
         if (args.length == 2 && "test".equalsIgnoreCase(args[0])) {
             return Arrays.asList("chat", "json", "bench", "achievement", "relay", "nei", "item");
+        }
+        if (args.length == 2 && "world".equalsIgnoreCase(args[0])) {
+            return Arrays.asList("list", "set", "remove", "here");
+        }
+        if (args.length == 2 && "home".equalsIgnoreCase(args[0])) {
+            return Arrays.asList("list", "set", "remove", "here");
         }
         return null;
     }

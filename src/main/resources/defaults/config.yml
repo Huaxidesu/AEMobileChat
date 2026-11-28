@@ -34,11 +34,12 @@ chat:
     default:
       layout: '{server}{world}{team}{player}&f: {message}'
 
-# 世界名显示。没列出的维度用维度自身的名字。
-world-names:
-  '0': 主世界
-  '-1': 下界
-  '1': 末地
+# 世界名不再写在这里，而是存在主世界文件夹（server.properties 的 level-name）下，
+# 随存档走，换服务端目录不用重配：
+#   <主世界文件夹>/gtnchat-worlds.yml   通用世界名，按维度 ID
+#   <主世界文件夹>/gtnchat-homes.yml    家园世界名，按家园编号
+# 用 /gtchat world set <维度> <名字> 与 /gtchat home <编号> <名字> 维护。
+# 旧版本写在本节的 world-names 会在首次启动时自动搬进 gtnchat-worlds.yml，之后本节不再生效。
 
 relay:
   enabled: true
