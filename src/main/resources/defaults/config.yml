@@ -1,4 +1,4 @@
-# AEMobileChat 配置
+# HorizonChat 配置
 #
 # 改完执行 /gtchat reload 生效。文件用 UTF-8 保存，缩进只能用空格。
 
@@ -34,11 +34,9 @@ chat:
     default:
       layout: '{server}{world}{team}{player}&f: {message}'
 
-# 世界名显示。没列出的维度用维度自身的名字。
-world-names:
-  '0': 主世界
-  '-1': 下界
-  '1': 末地
+# 世界显示名不在这里配：它存在主世界文件夹的 dsmnhchat-worlds.yml 里，随存档走，
+# 在游戏里用 /gtchat world set <维度> <名字> 维护（旧版本这里的 world-names 会在首次启动时
+# 自动搬过去，之后以那份文件为准）。
 
 relay:
   enabled: true

@@ -68,12 +68,34 @@ public class HorizonChat {
     @Mod.EventHandler
     public void serverStarting(FMLServerStartingEvent event) {
         event.registerServerCommand(new CommandGTNH());
-        // Multiverse 的 worlds.yml 相对服务端根目录，启动时定位一次
+        // 世界名文件放在主世界文件夹里，随存档走；启动时定位一次
+        WorldNames.init(worldDirectory(event.getServer()));
+    }
+
+    /**
+     * 主世界文件夹：{@code server.properties} 的 {@code level-name} 目录。
+     *
+     * <p>先用 {@code getFile(level-name)} 拼；拿不到时退回主世界存档目录。
+     * 两个都失败说明启动环境异常，世界名退回内置维度表，不影响聊天。
+     */
+    private static File worldDirectory(MinecraftServer server) {
+        File dir = null;
         try {
-            WorldNames.init(event.getServer().getFile("."));
-        } catch (Throwable t) {
-            WorldNames.init(null);
+            String name = server.getFolderName();
+            if (name != null && !name.isEmpty()) dir = server.getFile(name);
+        } catch (Throwable ignored) {}
+        if (dir == null) {
+            try {
+                dir = server.worldServers[0].getSaveHandler().getWorldDirectory();
+            } catch (Throwable ignored) {}
         }
+        // getFile(level-name) 返回带 "./" 的路径，命令回显与日志里会多出 ".world" 这一层
+        if (dir != null) {
+            try {
+                return dir.getCanonicalFile();
+            } catch (Throwable ignored) {}
+        }
+        return dir;
     }
 
     // ------------------------------------------------------------ 事件

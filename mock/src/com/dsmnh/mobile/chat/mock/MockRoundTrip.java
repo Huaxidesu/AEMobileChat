@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.dsmnh.mobile.chat.chat.WorldNameTable;
 import com.dsmnh.mobile.chat.config.ChannelMigration;
 import com.dsmnh.mobile.chat.relay.HorizonNodeChatSink;
 import com.dsmnh.mobile.chat.relay.RelayMessage;
@@ -134,12 +135,90 @@ public final class MockRoundTrip {
             "  channel: dsmnhchat\n".equals(ChannelMigration.migrate("  channel: dsmnhchat\n")));
         check("旧值识别忽略大小写", ChannelMigration.isLegacy("GTNChat"));
 
+        // ---------------------------------------------------------- 世界名文件
+        // 名字不再读 Multiverse 的 worlds.yml，改存主世界文件夹里的 dsmnhchat-worlds.yml
+        java.io.File dir = new java.io.File(System.getProperty("java.io.tmpdir"),
+            "dsmnhchat-worlds-" + System.nanoTime());
+        dir.mkdirs();
+        java.io.File worldFile = new java.io.File(dir, WorldNameTable.FILE_NAME);
+        WorldNameTable.bind(worldFile);
+
+        check("未命名时走内置维度表", "主世界".equals(WorldNameTable.display("world", 0, "Overworld")));
+        check("未命名时下界仍为内置名", "下界".equals(WorldNameTable.display("DIM-1", -1, "Hell")));
+        check("未命名家园世界显示编号", "家园 #180".equals(WorldNameTable.display("PERSONAL_DIM_180", 180, "Personal")));
+        check("未知名维度回退 provider", "Twilight".equals(WorldNameTable.display("DIM7x", 7 + 1000, "Twilight")));
+        check("世界文件夹为空时回退 DIM+编号", "DIM999".equals(WorldNameTable.display("", 999, "")));
+
+        check("命名写入成功", WorldNameTable.setName(0, "主城"));
+        check("命名后优先于内置维度表", "主城".equals(WorldNameTable.display("world", 0, "Overworld")));
+        check("命名后写入文件", worldFile.isFile());
+        WorldNameTable.reload();
+        check("重新读文件后名字仍在", "主城".equals(WorldNameTable.nameOf(0)));
+        check("文件里的条目数正确", WorldNameTable.count() == 1);
+
+        check("家园世界可被命名覆盖",
+            WorldNameTable.setName(180, "华溪岛") && "华溪岛".equals(WorldNameTable.display("PERSONAL_DIM_180", 180, "P")));
+        check("名字里的颜色码被去掉", "华溪岛".equals(WorldNameTable.nameOf(180)));
+        check("名字首尾空白被压掉", WorldNameTable.setName(7, "  暮色  ") && "暮色".equals(WorldNameTable.nameOf(7)));
+        StringBuilder longName = new StringBuilder();
+        for (int i = 0; i < 40; i++) longName.append('名');
+        WorldNameTable.setName(2, longName.toString());
+        check("名字超长截断到 32", WorldNameTable.nameOf(2).length() == 32);
+        check("空名字被拒绝", !WorldNameTable.setName(3, "   "));
+
+        check("删除命名后回落到内置维度表",
+            WorldNameTable.removeName(0) && "主世界".equals(WorldNameTable.display("world", 0, "Overworld")));
+        check("删除不存在的命名返回失败", !WorldNameTable.removeName(424242));
+        check("维度写法接受 # 前缀", WorldNameTable.toDim("#180") != null && WorldNameTable.toDim("#180").intValue() == 180);
+        check("维度写法拒绝非整数", WorldNameTable.toDim("abc") == null);
+
+        // 手工编辑的文件也要能读：键带引号、条目顺序无关
+        java.io.File handWritten = new java.io.File(dir, "hand.yml");
+        writeText(handWritten, "# 手工写的\nworlds:\n  '70': 暮色森林\n  '-1': 地狱\n");
+        WorldNameTable.bind(handWritten);
+        WorldNameTable.reload();
+        check("手工编辑的文件可读", WorldNameTable.count() == 2);
+        check("手工条目生效", "地狱".equals(WorldNameTable.display("DIM-1", -1, "Hell")));
+
+        // 旧配置 world-names 一次性迁移：文件已存在时不再覆盖
+        Map<Integer, String> legacy = new LinkedHashMap<Integer, String>();
+        legacy.put(180, "华溪岛");
+        legacy.put(0, "主世界");
+        check("文件已存在时不迁移", WorldNameTable.importLegacy(legacy) == 0);
+        java.io.File migrateTo = new java.io.File(dir, "migrate.yml");
+        WorldNameTable.bind(migrateTo);
+        check("文件不存在时迁移旧配置", WorldNameTable.importLegacy(legacy) == 2);
+        check("迁移结果可读", "华溪岛".equals(WorldNameTable.display("PERSONAL_DIM_180", 180, "P")));
+
+        deleteTree(dir);
+
         System.out.println("== 断言 " + checks + " 项，失败 " + failures + " 项 ==");
         if (failures > 0) {
             System.out.println("结论：mock 联调未通过");
             System.exit(1);
         }
         System.out.println("结论：mock 联调通过，往返链路可验证");
+    }
+
+    private static void writeText(java.io.File f, String text) {
+        try {
+            java.io.Writer w = new java.io.OutputStreamWriter(new java.io.FileOutputStream(f), "UTF-8");
+            try {
+                w.write(text);
+            } finally {
+                w.close();
+            }
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static void deleteTree(java.io.File f) {
+        java.io.File[] children = f.listFiles();
+        if (children != null) {
+            for (java.io.File c : children) deleteTree(c);
+        }
+        f.delete();
     }
 
     private static void check(String name, boolean ok) {

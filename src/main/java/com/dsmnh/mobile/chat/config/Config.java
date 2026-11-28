@@ -34,6 +34,11 @@ public final class Config {
     public static int chatHeads = CHAT_HEADS_AUTO;
     public static final List<Rule> rules = new ArrayList<Rule>();
     public static final Map<String, Style> styles = new LinkedHashMap<String, Style>();
+    /**
+     * 旧版的世界名配置节，仅用于一次性迁移到世界名文件（{@link com.dsmnh.mobile.chat.chat.WorldNameTable}）。
+     *
+     * <p>世界名现在存在主世界文件夹里、由 {@code /gtchat world} 维护；这里不再参与显示。
+     */
     public static final Map<Integer, String> worldNames = new LinkedHashMap<Integer, String>();
 
     public static boolean relayEnabled = true;

@@ -423,7 +423,7 @@ public final class ChatFormat {
         return s;
     }
 
-    /** 世界显示名：MV alias > config 覆盖 > 内置维度表 > 家园世界 > provider 名 */
+    /** 世界显示名：世界名文件 > 内置维度表 > 家园世界 > provider 名，规则见 {@link WorldNames} */
     public static String worldName(EntityPlayerMP player) {
         return WorldNames.of(player);
     }

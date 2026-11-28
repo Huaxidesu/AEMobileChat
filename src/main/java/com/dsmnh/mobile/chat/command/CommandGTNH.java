@@ -3,6 +3,7 @@ package com.dsmnh.mobile.chat.command;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import net.minecraft.command.ICommand;
 import net.minecraft.command.ICommandSender;
@@ -19,6 +20,8 @@ import com.dsmnh.mobile.chat.bridge.MobileBridge;
 import com.dsmnh.mobile.chat.chat.ChatFormat;
 import com.dsmnh.mobile.chat.chat.ChatHeads;
 import com.dsmnh.mobile.chat.chat.TeamInfo;
+import com.dsmnh.mobile.chat.chat.WorldNameTable;
+import com.dsmnh.mobile.chat.chat.WorldNames;
 import com.dsmnh.mobile.chat.config.Config;
 import com.dsmnh.mobile.chat.config.Rule;
 import com.dsmnh.mobile.chat.nei.NeiLink;
@@ -29,7 +32,7 @@ import com.dsmnh.mobile.chat.relay.ChatRelay;
 /** {@code /gtchat}：重载配置、查看状态、在没人聊天时造几条消息做验证。 */
 public class CommandGTNH implements ICommand {
 
-    private static final List<String> SUB = Arrays.asList("reload", "version", "status", "test");
+    private static final List<String> SUB = Arrays.asList("reload", "version", "status", "world", "test");
 
     @Override
     public String getCommandName() {
@@ -38,7 +41,7 @@ public class CommandGTNH implements ICommand {
 
     @Override
     public String getCommandUsage(ICommandSender sender) {
-        return "/gtchat reload | version | status | test <chat|achievement|relay|nei|item> ...";
+        return "/gtchat reload | version | status | world | test <chat|achievement|relay|nei|item> ...";
     }
 
     @Override
@@ -80,6 +83,10 @@ public class CommandGTNH implements ICommand {
                 ? "已接上 AEMobile，能力 " + mobileCaps()
                 : "未发现 AEMobile（手机端相关功能全部关闭，本模组独立可用）"));
             reply(sender, "聊天头像兼容: " + ChatHeads.describe());
+            return;
+        }
+        if ("world".equals(sub)) {
+            world(sender, args);
             return;
         }
         if ("test".equals(sub)) {
@@ -198,6 +205,109 @@ public class CommandGTNH implements ICommand {
             return;
         }
         reply(sender, "未知的测试类型: " + kind);
+    }
+
+    /**
+     * {@code /gtchat world}：维护世界显示名。
+     *
+     * <p>名字存在主世界文件夹的 {@code dsmnhchat-worlds.yml} 里，随存档走；
+     * Multiverse 下线后这是唯一的改名入口，因此只保留管理员可用（命令本身要求 op 等级 2）。
+     */
+    private void world(ICommandSender sender, String[] args) {
+        if (args.length < 2) {
+            listWorlds(sender);
+            return;
+        }
+        String action = args[1].toLowerCase();
+        if ("list".equals(action)) {
+            listWorlds(sender);
+            return;
+        }
+        if ("set".equals(action)) {
+            if (args.length < 4) {
+                reply(sender, "用法: /gtchat world set <维度> <名字>");
+                return;
+            }
+            Integer dim = WorldNameTable.toDim(args[2]);
+            if (dim == null) {
+                reply(sender, "维度必须是整数，例如 0、-1、180（收到 " + args[2] + "）");
+                return;
+            }
+            String name = join(args, 3);
+            if (!WorldNameTable.setName(dim.intValue(), name)) {
+                reply(sender, "命名失败: " + (WorldNameTable.lastError == null ? "未知原因" : WorldNameTable.lastError));
+                return;
+            }
+            reply(sender, "维度 " + dim + " 已命名为「" + WorldNameTable.nameOf(dim.intValue()) + "」");
+            return;
+        }
+        if ("remove".equals(action)) {
+            if (args.length < 3) {
+                reply(sender, "用法: /gtchat world remove <维度>");
+                return;
+            }
+            Integer dim = WorldNameTable.toDim(args[2]);
+            if (dim == null) {
+                reply(sender, "维度必须是整数，例如 0、-1、180（收到 " + args[2] + "）");
+                return;
+            }
+            if (!WorldNameTable.removeName(dim.intValue())) {
+                reply(sender, WorldNameTable.lastError == null ? "删除失败" : WorldNameTable.lastError);
+                return;
+            }
+            reply(sender, "已删除维度 " + dim + " 的命名，恢复默认显示");
+            return;
+        }
+        if ("here".equals(action)) {
+            hereWorld(sender, args);
+            return;
+        }
+        reply(sender, "/gtchat world [list] | set <维度> <名字> | remove <维度> | here [名字]");
+    }
+
+    /** {@code /gtchat world here [名字]}：查看当前维度，或直接给它命名。 */
+    private void hereWorld(ICommandSender sender, String[] args) {
+        EntityPlayerMP player = sender instanceof EntityPlayerMP ? (EntityPlayerMP) sender : null;
+        if (player == null) {
+            reply(sender, "here 需要在游戏里执行，控制台看不到所在维度");
+            return;
+        }
+        int dim;
+        try {
+            dim = player.worldObj.provider.dimensionId;
+        } catch (Throwable t) {
+            reply(sender, "读取所在维度失败: " + t);
+            return;
+        }
+        if (args.length >= 3) {
+            String name = join(args, 2);
+            if (!WorldNameTable.setName(dim, name)) {
+                reply(sender, "命名失败: " + (WorldNameTable.lastError == null ? "未知原因" : WorldNameTable.lastError));
+                return;
+            }
+            reply(sender, "当前维度 " + dim + " 已命名为「" + WorldNameTable.nameOf(dim) + "」");
+            return;
+        }
+        String current = WorldNameTable.nameOf(dim);
+        reply(sender, "当前维度 " + dim + "，显示名「" + WorldNames.display("", dim, "") + "」"
+            + (current == null ? "（未命名，来自内置维度表或后备规则）" : "（文件里的命名）"));
+    }
+
+    /** 列出全部命名；文件不存在时提示位置，方便服主手工编辑。 */
+    private void listWorlds(ICommandSender sender) {
+        WorldNameTable.reloadIfChanged();
+        Map<Integer, String> all = WorldNameTable.snapshot();
+        reply(sender, "世界名文件: " + WorldNameTable.filePath());
+        if (all.isEmpty()) {
+            reply(sender, "还没有命名。用 /gtchat world set <维度> <名字> 添加；未命名的世界按内置维度表显示");
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<Integer, String> e : all.entrySet()) {
+            if (sb.length() > 0) sb.append("，");
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        reply(sender, "已命名 " + all.size() + " 个世界: " + sb);
     }
 
     /** 手机端实际能拿到的能力，和 AEMobile 握手下发的 `caps` 是同一套口径 */
@@ -336,7 +446,10 @@ public class CommandGTNH implements ICommand {
             return out;
         }
         if (args.length == 2 && "test".equalsIgnoreCase(args[0])) {
-            return Arrays.asList("chat", "json", "bench", "achievement", "relay", "nei", "item");
+            return Arrays.asList("chat", "json", "bench", "achievement", "relay", "nei", "app", "team", "item");
+        }
+        if (args.length == 2 && "world".equalsIgnoreCase(args[0])) {
+            return Arrays.asList("list", "set", "remove", "here");
         }
         return null;
     }
