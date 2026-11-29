@@ -393,7 +393,9 @@ public final class ChatFormat {
 
     private static String builtin(String key, Ctx ctx) {
         if ("server".equals(key)) return clean(ctx.server);
-        if ("world".equals(key)) return clean(ctx.world);
+        // 世界名由管理员用 /gtchat world 写入，允许带 & 颜色码（服主要求名字能上色），
+        // 因此这里不做 clean；玩家名等外来字段仍然清洗，避免玩家自己造颜色。
+        if ("world".equals(key)) return ctx.world == null ? "" : ctx.world;
         if ("worldid".equals(key)) return clean(ctx.worldId);
         if ("worlddim".equals(key)) return clean(ctx.worldDim);
         if ("player".equals(key)) return clean(ctx.player);
@@ -409,7 +411,7 @@ public final class ChatFormat {
         return null;
     }
 
-    /** 名字里出现颜色码字符会打断整行的着色，这里直接去掉。 */
+    /** 玩家名、队伍名里出现颜色码字符会打断整行的着色，这里直接去掉（世界名例外，见 builtin）。 */
     private static String clean(String s) {
         if (s == null) return "";
         return s.replace("&", "").replace("\u00a7", "");

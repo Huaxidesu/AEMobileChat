@@ -19,6 +19,7 @@ import com.huaxidesu.gtnchat.Tags;
 import com.huaxidesu.gtnchat.bridge.MobileBridge;
 import com.huaxidesu.gtnchat.chat.ChatFormat;
 import com.huaxidesu.gtnchat.chat.ChatHeads;
+import com.huaxidesu.gtnchat.chat.McText;
 import com.huaxidesu.gtnchat.chat.TeamInfo;
 import com.huaxidesu.gtnchat.chat.WorldNames;
 import com.huaxidesu.gtnchat.config.Config;
@@ -514,8 +515,15 @@ public class CommandGTNH implements ICommand {
         }
     }
 
+    /**
+     * 回显一行。
+     *
+     * <p>走 {@link McText} 而不是直接塞进 {@link ChatComponentText}：世界名允许带颜色码，
+     * 回显「维度 0 已命名为「&c红色」」时服主应当看到红色，而不是字面上的 &amp;c。
+     */
     private static void reply(ICommandSender sender, String text) {
-        sender.addChatMessage(new ChatComponentText("[GTNHChat] " + text));
+        IChatComponent line = McText.of("&7[GTNHChat] &r" + text);
+        sender.addChatMessage(line);
     }
 
     @Override

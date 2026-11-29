@@ -253,18 +253,39 @@ final class NameFile {
         }
     }
 
-    /** 名字要进聊天行：去掉颜色码与控制字符，压掉首尾空白，超长截断 */
+    /**
+     * 名字要进聊天行：保留颜色码（{@code &} / {@code §} 加一个码字），去掉其余控制字符，
+     * 压掉首尾空白，按可见长度截断。
+     *
+     * <p>名字的来源是命令参数或服主手工编辑的存档文件，不是玩家发言，因此不像玩家消息那样
+     * 剥掉颜色码 —— 服主写「&c红色名字」就是要在聊天行里看到红色。长度按去掉颜色码后的
+     * 可见字符算，避免写满颜色码把名字撑到几百字节。
+     */
     static String sanitize(String raw) {
         if (raw == null) return "";
-        StringBuilder sb = new StringBuilder(raw.length());
-        for (int i = 0; i < raw.length(); i++) {
-            char c = raw.charAt(i);
-            if (c == '\u00a7' || c == '&' || c < 0x20 || c == 0x7f) continue;
+        String s = raw.trim();
+        StringBuilder sb = new StringBuilder(s.length());
+        int visible = 0;
+        for (int i = 0; i < s.length() && visible < MAX_NAME; i++) {
+            char c = s.charAt(i);
+            if ((c == '\u00a7' || c == '&') && i + 1 < s.length() && McText.isCode(s.charAt(i + 1))) {
+                // 统一存成 & 形式：文件是 utf-8 文本，服主手改时 & 比 § 好写好认
+                sb.append('&').append(Character.toLowerCase(s.charAt(i + 1)));
+                i++;
+                continue;
+            }
+            if (c < 0x20 || c == 0x7f) continue;
             sb.append(c);
+            visible++;
         }
-        String s = sb.toString().trim();
-        if (s.length() > MAX_NAME) s = s.substring(0, MAX_NAME).trim();
-        return s;
+        // 末尾孤立的颜色码没有文字可着色，去掉，免得悬停框里留下一段空着色
+        int end = sb.length();
+        while (end >= 2 && McText.isCode(sb.charAt(end - 1))
+                && (sb.charAt(end - 2) == '&' || sb.charAt(end - 2) == '\u00a7')) {
+            end -= 2;
+        }
+        if (end < sb.length()) sb.setLength(end);
+        return visible == 0 ? "" : sb.toString();
     }
 
     private static String quote(String s) {
