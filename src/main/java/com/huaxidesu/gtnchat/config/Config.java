@@ -59,6 +59,14 @@ public final class Config {
 
     public static boolean neiEnabled = true;
     public static String neiLayout = "&e{player} &7分享了 {item}";
+    /**
+     * 单次 NEI 分享允许的最大 NBT 字节数（未压缩），{@code 0} 表示关闭守卫。
+     *
+     * <p>越界值在 {@link #reload()} 里被钳制到
+     * {@code [NeiLink.MIN_SHARE_BYTES, NeiLink.MAX_SHARE_BYTES_LIMIT]}：
+     * 太小会误拒正常分享，太大则贴近 1.7.10 单包 {@code writeShort} 的 32767 硬上限。
+     */
+    public static int neiMaxShareBytes = 8192;
 
     /** 最近一次加载失败的原因，给 {@code /gtchat reload} 回显用。 */
     public static String lastError = null;
@@ -145,6 +153,7 @@ public final class Config {
             Map<String, Object> nei = map(root.get("nei"));
             neiEnabled = bool(nei.get("enabled"), neiEnabled);
             neiLayout = str(nei.get("layout"), neiLayout);
+            neiMaxShareBytes = shareBytes(nei.get("max-share-bytes"), neiMaxShareBytes);
 
             debug = bool(root.get("debug"), debug);
 
@@ -246,5 +255,23 @@ public final class Config {
         if ("off".equalsIgnoreCase(s) || "false".equalsIgnoreCase(s)) return CHAT_HEADS_OFF;
         if ("auto".equalsIgnoreCase(s)) return CHAT_HEADS_AUTO;
         return def;
+    }
+
+    /**
+     * {@code nei.max-share-bytes}：{@code 0} 关闭守卫，其余钳制到
+     * {@code [MIN_SHARE_BYTES, MAX_SHARE_BYTES_LIMIT]}。
+     */
+    private static int shareBytes(Object o, int def) {
+        int v = num(o, def);
+        if (v == 0) return 0;
+        int lo = com.huaxidesu.gtnchat.nei.NeiLink.MIN_SHARE_BYTES;
+        int hi = com.huaxidesu.gtnchat.nei.NeiLink.MAX_SHARE_BYTES_LIMIT;
+        if (v < lo || v > hi) {
+            int clamped = v < lo ? lo : hi;
+            GTNHChat.LOG.warn("nei.max-share-bytes 超出范围（" + v + "），已按 " + clamped
+                + " 处理：允许 0 或 " + lo + "~" + hi);
+            return clamped;
+        }
+        return v;
     }
 }

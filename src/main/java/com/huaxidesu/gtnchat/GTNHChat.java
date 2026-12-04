@@ -27,6 +27,7 @@ import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.Mod;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 import cpw.mods.fml.common.event.FMLServerStartingEvent;
+import cpw.mods.fml.common.event.FMLServerStoppingEvent;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.PlayerEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
@@ -67,6 +68,8 @@ public class GTNHChat {
 
     @Mod.EventHandler
     public void serverStarting(FMLServerStartingEvent event) {
+        // 服务端启动事件本身在主线程上执行，这里留一份线程引用供 MainThread.isMain() 判断
+        MainThread.bindServerThread();
         event.registerServerCommand(new CommandGTNH());
         // 世界名文件放在主世界文件夹里（随存档走），启动时定位一次
         try {
@@ -74,6 +77,11 @@ public class GTNHChat {
         } catch (Throwable t) {
             WorldNames.init(null);
         }
+    }
+
+    @Mod.EventHandler
+    public void serverStopping(FMLServerStoppingEvent event) {
+        MainThread.clear();
     }
 
     /**

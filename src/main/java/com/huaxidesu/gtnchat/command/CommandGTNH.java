@@ -78,6 +78,7 @@ public class CommandGTNH implements ICommand {
             reply(sender, "客户端回执: " + Clients.summary());
             reply(sender, "成就公告: " + (Config.achievementEnabled ? "开" : "关")
                 + "，NEI 桥: " + (NeiLink.available() ? (NeiLink.hookApplied() ? "可用（已注入）" : "可用（未注入）") : "不可用"));
+            reply(sender, "NEI 分享上限: " + NeiLink.describeLimit());
             reply(sender, "手机端桥: " + (MobileBridge.enabled()
                 ? "已接上 AEMobile，能力 " + mobileCaps()
                 : "未发现 AEMobile（手机端相关功能全部关闭，本模组独立可用）"));
@@ -273,7 +274,7 @@ public class CommandGTNH implements ICommand {
 
     private void test(ICommandSender sender, String[] args) {
         if (args.length < 2) {
-            reply(sender, "/gtchat test chat <内容> | json <内容> | bench [次数] | achievement <成就ID> | relay <内容> | nei | item [物品名]");
+            reply(sender, "/gtchat test chat <内容> | json <内容> | bench [次数] | achievement <成就ID> | relay <内容> | nei | neiguard [字节数] [live] | item [物品名]");
             return;
         }
         String kind = args[1].toLowerCase();
@@ -322,6 +323,12 @@ public class CommandGTNH implements ICommand {
         }
         if ("nei".equals(kind)) {
             reply(sender, "NEI 桥: " + (NeiLink.available() ? (NeiLink.hookApplied() ? "可用（已注入）" : "可用（未注入）") : "未检测到 NEI"));
+            reply(sender, "分享上限: " + NeiLink.describeLimit());
+            return;
+        }
+        if ("neiguard".equals(kind)) {
+            boolean live = args.length > 3 && "live".equalsIgnoreCase(args[3]);
+            neiGuard(sender, args.length > 2 ? args[2] : "41036", live);
             return;
         }
         if ("app".equals(kind)) {
@@ -390,6 +397,90 @@ public class CommandGTNH implements ICommand {
             return;
         }
         reply(sender, "未知的测试类型: " + kind);
+    }
+
+    /**
+     * {@code /gtchat test neiguard [字节数] [live]}：验证 NEI 分享的体积守卫。
+     *
+     * <p>造一个与 NEI 真实分享同构的 payload（{@code linkType / item{strId,Count,Damage,tag}}），
+     * 其中 {@code tag} 里塞入指定长度的字符串，然后走一遍与注入点相同的判定。
+     *
+     * <p>带 {@code live} 时再多走一步：经反射真正调用一次 {@code NEIServerUtils.sendChatItemLink}，
+     * 用来确认注入确实生效、超限时原方法被取消。<b>只在没有在线玩家时允许</b> ——
+     * 这条路径会把数据编码给每个在线连接，有玩家时调用正是本次要避免的事故。
+     */
+    private void neiGuard(ICommandSender sender, String sizeText, boolean live) {
+        int want;
+        try {
+            want = Integer.parseInt(sizeText.trim());
+        } catch (NumberFormatException e) {
+            reply(sender, "字节数必须是整数，例如 /gtchat test neiguard 41036");
+            return;
+        }
+        int payloadSize = Math.max(1, Math.min(1 << 20, want));
+
+        net.minecraft.nbt.NBTTagCompound payload = new net.minecraft.nbt.NBTTagCompound();
+        payload.setString("linkType", "item");
+        net.minecraft.nbt.NBTTagCompound item = new net.minecraft.nbt.NBTTagCompound();
+        item.setString("strId", "minecraft:stone");
+        item.setInteger("Count", 1);
+        item.setInteger("Damage", 0);
+        net.minecraft.nbt.NBTTagCompound tag = new net.minecraft.nbt.NBTTagCompound();
+        tag.setString("test", repeat('A', payloadSize));
+        item.setTag("tag", tag);
+        payload.setTag("item", item);
+
+        int limit = Config.neiMaxShareBytes;
+        int actual = NeiLink.sizeOf(payload);
+        reply(sender, "构造的 payload 为 " + actual + " 字节（NBT 未压缩长度）");
+        reply(sender, "分享上限: " + NeiLink.describeLimit());
+        if (limit > 0) {
+            byte[] accepted = NeiLink.encodeCapped(payload, limit);
+            if (accepted == null) {
+                reply(sender, "结论：超限，会被拒绝 —— NEI 不会广播，只有分享者收到提示，全服不掉线");
+            } else {
+                reply(sender, "结论：允许转发，跨服帧约 " + (accepted.length + 64) + " 字节（含帧头）");
+            }
+        } else {
+            reply(sender, "结论：守卫关闭，这次分享会照常广播（不推荐）");
+        }
+        if (live) liveGuard(sender, payload);
+    }
+
+    /**
+     * 真实调用一次 NEI 的入口，确认注入拦得住。
+     *
+     * <p>在线玩家数为 0 才执行：这条路径会逐玩家编码，有任何人在线时调用等同于人为制造事故。
+     */
+    private void liveGuard(ICommandSender sender, net.minecraft.nbt.NBTTagCompound payload) {
+        MinecraftServer server = MinecraftServer.getServer();
+        if (server == null || server.getCurrentPlayerCount() > 0) {
+            reply(sender, "live 验证已跳过：有在线玩家时不允许调用 NEI 的广播入口");
+            return;
+        }
+        if (!NeiLink.available() || !NeiLink.hookApplied()) {
+            reply(sender, "live 验证已跳过：NEI 桥不可用或注入未生效");
+            return;
+        }
+        try {
+            Class<?> target = Class.forName("codechicken.nei.NEIServerUtils");
+            java.lang.reflect.Method m = target.getMethod("sendChatItemLink",
+                Class.forName("net.minecraft.entity.player.EntityPlayerMP"),
+                net.minecraft.nbt.NBTTagCompound.class);
+            // 控制台不是玩家，传 null：守卫命中时只写一条日志，不会给任何人发提示
+            m.invoke(null, new Object[] { null, payload });
+            reply(sender, "live 调用已返回。请核对日志：超限时应出现「NEI 分享被拒绝」，且没有异常栈");
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            reply(sender, "live 调用抛出异常（说明原方法被执行了）: " + e.getCause());
+        } catch (Throwable t) {
+            reply(sender, "live 调用失败: " + t);
+        }
+    }
+
+    private static String repeat(char c, int n) {
+        char[] buf = new char[n];
+        java.util.Arrays.fill(buf, c);
+        return new String(buf);
     }
 
     /** 手机端实际能拿到的能力，和 AEMobile 握手下发的 `caps` 是同一套口径 */
@@ -542,7 +633,7 @@ public class CommandGTNH implements ICommand {
             return out;
         }
         if (args.length == 2 && "test".equalsIgnoreCase(args[0])) {
-            return Arrays.asList("chat", "json", "bench", "achievement", "relay", "nei", "item");
+            return Arrays.asList("chat", "json", "bench", "achievement", "relay", "nei", "neiguard", "item");
         }
         if (args.length == 2 && "world".equalsIgnoreCase(args[0])) {
             return Arrays.asList("list", "set", "remove", "here");

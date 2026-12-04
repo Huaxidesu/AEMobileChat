@@ -60,7 +60,20 @@ public final class ChatRelay {
     public static final byte TYPE_CLIENT_READY = 7;
 
     private static final byte[] MAGIC = { 'G', 'T', 'C', '1' };
-    private static final int MAX_FRAME = 30000;
+    /**
+     * 跨服单帧上限。
+     *
+     * <p><b>硬上限 32767</b>：{@link #send} 用 {@code DataOutputStream.writeShort} 写长度前缀，
+     * 超过 32767 写出去的是截断值（不抛异常），对端立刻解析错位 —— 比直接丢弃更难查。
+     * 再扣掉 Forward / ALL / channel 三处 {@code writeUTF} 的头部开销（约 20 字节），
+     * 这里取 30000，留 2.7 KB 余量。<b>不要调高。</b>
+     *
+     * <p>注意两层长度语义不同：外层 {@code writeShort}（16 位）限整帧，
+     * {@link Out#writeBytes} 内层用 {@code writeInt}（32 位）限单个载荷。
+     */
+    private static final int MAX_RELAY_FRAME = 30000;
+    /** NEI 载荷上限，与 {@link NeiLink#MAX_SHARE_BYTES_LIMIT} 同源，避免两处漂移。 */
+    private static final int NEI_PAYLOAD_LIMIT = NeiLink.MAX_SHARE_BYTES_LIMIT;
     private static final long REPORT_INTERVAL_MS = 3000L;
 
     private static final Map<Long, Boolean> SEEN = new LinkedHashMap<Long, Boolean>(256, 0.75f, false) {
@@ -138,6 +151,13 @@ public final class ChatRelay {
 
     public static void forwardNeiItem(String player, byte[] payload) {
         if (!Config.relayEnabled || !Config.neiEnabled || payload == null) return;
+        // 先判长度再构造帧：超限的载荷本来就会在 send 里被丢弃，
+        // 提前判断可以少一次整帧缓冲与一次 GC 压力
+        if (payload.length > NEI_PAYLOAD_LIMIT) {
+            GTNHChat.LOG.warn("[gtnchat] NEI 跨服帧超限，已丢弃: player=" + player
+                + " bytes=" + payload.length + " limit=" + NEI_PAYLOAD_LIMIT);
+            return;
+        }
         try {
             Out out = new Out(TYPE_NEI);
             out.writeUtf(player);
@@ -177,8 +197,9 @@ public final class ChatRelay {
         if (carrier == null) return;
 
         byte[] frame = out.toByteArray();
-        if (frame.length > MAX_FRAME) {
-            GTNHChat.LOG.warn("跨服帧超过上限，已丢弃: " + frame.length);
+        if (frame.length > MAX_RELAY_FRAME) {
+            GTNHChat.LOG.warn("跨服帧超过上限，已丢弃: type=" + out.type + " bytes=" + frame.length
+                + " limit=" + MAX_RELAY_FRAME);
             return;
         }
         markSeen(out.id);
@@ -247,9 +268,18 @@ public final class ChatRelay {
             String originDisplay = in.readUTF();
             long id = in.readLong();
 
-            if (originId.equals(Config.serverId)) return;
+            // 回环判定只靠帧序号：代理的 Forward/ALL 会把消息也投回发送方，
+            // 而本服发出的序号在 send() 里就已经登记过，这里一定命中。
+            //
+            // 不能用「来源 id 等于本服 id」判回环：那样两台 `server.id` 写重了的服务器
+            // 会互相把对端消息当回声丢掉，表现为跨服聊天完全不通，且没有任何报错线索
+            // （2026-12-02 双服实测就是这个现象，两台都写成 mgl）。
             if (alreadySeen(id)) return;
             markSeen(id);
+            if (originId.equals(Config.serverId)) {
+                // 能走到这里说明序号是新的，即帧不是本服发的 —— 另一台服用了相同的 id。
+                warnDuplicateId(originId);
+            }
 
             switch (type) {
                 case TYPE_CHAT:
@@ -387,7 +417,14 @@ public final class ChatRelay {
 
     private static void handleNei(DataInputStream in, String originDisplay) throws Exception {
         final String player = in.readUTF();
-        final byte[] payload = new byte[in.readInt()];
+        // 先校验再分配：异常帧的 int 长度可以让下一行的 new 直接吃掉整个堆
+        final int len = in.readInt();
+        if (len < 0 || len > NEI_PAYLOAD_LIMIT) {
+            GTNHChat.LOG.warn("[gtnchat] 跨服 NEI 帧长度异常，已丢弃: player=" + player
+                + " bytes=" + len + " limit=" + NEI_PAYLOAD_LIMIT);
+            return;
+        }
+        final byte[] payload = new byte[len];
         in.readFully(payload);
         if (!Config.neiEnabled) return;
         MainThread.submit(new Runnable() {
@@ -544,6 +581,22 @@ public final class ChatRelay {
 
     private static synchronized void markSeen(long id) {
         SEEN.put(id, Boolean.TRUE);
+    }
+
+    /** 同一份 id 冲突每轮只提示一次，避免每条消息刷一条日志。 */
+    private static final java.util.Set<String> WARNED_DUPLICATE_ID = new java.util.HashSet<String>();
+
+    /**
+     * 另一台服务器的 {@code server.id} 与本服相同。
+     *
+     * <p>跨服本身仍然工作（回环判定已改为按序号），但去重表是按序号记的，
+     * id 相同会让 {@code /gtchat status} 的来源标注互相混淆，也让排查变难。
+     * 这里只提示一次，不阻断消息。
+     */
+    private static synchronized void warnDuplicateId(String id) {
+        if (!WARNED_DUPLICATE_ID.add(id)) return;
+        GTNHChat.LOG.warn("[gtnchat] 收到 server.id 与本服相同的跨服消息（来源 id=" + id
+            + "）：跨服仍可工作，但两台服应配置不同的 relay.server.id");
     }
 
     // ------------------------------------------------------------------ 帧

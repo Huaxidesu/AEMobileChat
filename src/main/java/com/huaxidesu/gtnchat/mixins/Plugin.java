@@ -2,13 +2,15 @@ package com.huaxidesu.gtnchat.mixins;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
-import java.util.Enumeration;
 import java.util.List;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.spongepowered.asm.lib.tree.ClassNode;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
@@ -19,8 +21,27 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
  * <p>唯一需要注入的地方是 NEI 的跨服物品链接：它的数据走 NEI 自己的网络通道，
  * 既没有对外接口也没有事件，只能在其服务端入口处取一份数据。
  * 没装 NEI 时这里返回空列表，模组照常启动。
+ *
+ * <p><b>不要在这里 {@code Class.forName} 目标类。</b>配置插件运行在 Mixin 应用之前，
+ * 提前加载 {@code NEIServerUtils} 会让它躲过注入，Mixin 随后报
+ * {@code MixinTargetAlreadyLoadedException}，整个服务器起不来。
+ * 因此这里只读 jar 里的字节与常量池字符串，不触发任何类加载。
  */
 public class Plugin implements IMixinConfigPlugin {
+
+    /** 目标类的条目名 */
+    private static final String TARGET_ENTRY = "codechicken/nei/NEIServerUtils.class";
+    /** 需要确认存在的方法名；出现在常量池里即视为签名可用 */
+    private static final String TARGET_METHOD = "sendChatItemLink";
+
+    /**
+     * 用自己的 logger，不引用 {@link com.huaxidesu.gtnchat.GTNHChat}：
+     * Mixin 配置插件早于模组构造执行，引用主类会连带触发模组类初始化。
+     */
+    private static final Logger LOG = LogManager.getLogger("AEMobileChat");
+
+    private static Boolean neiPresent;
+    private static Boolean targetOk;
 
     @Override
     public void onLoad(String mixinPackage) {}
@@ -32,7 +53,7 @@ public class Plugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
-        return true;
+        return targetReady();
     }
 
     @Override
@@ -41,7 +62,16 @@ public class Plugin implements IMixinConfigPlugin {
     @Override
     public List<String> getMixins() {
         List<String> mixins = new ArrayList<String>();
-        if (neiInstalled()) mixins.add("MixinNeiServerUtils");
+        if (!neiInstalled()) return mixins;
+        // 注入点声明了 require = 1：签名对不上时 Mixin 会在应用期直接抛错，整个服务器起不来。
+        // 所以先自己确认目标方法在类文件里存在，不存在就整体不注入 —— 结果同样是
+        // 「物品链接守卫没生效」，但至少服务器能起来，日志里也写清了原因。
+        if (!targetReady()) {
+            LOG.error("[gtnchat] NEI 的物品链接入口签名与预期不符（" + TARGET_METHOD + "），"
+                + "物品链接的跨服转发与超限拦截都不会生效。请核对 NEI 版本。");
+            return mixins;
+        }
+        mixins.add("MixinNeiServerUtils");
         return mixins;
     }
 
@@ -51,28 +81,65 @@ public class Plugin implements IMixinConfigPlugin {
     @Override
     public void postApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) {}
 
+    /** 目标方法与 NEI 是否都可解析；结果只算一次。 */
+    private static synchronized boolean targetReady() {
+        if (targetOk == null) {
+            targetOk = Boolean.valueOf(neiInstalled() && entryContains(TARGET_ENTRY, TARGET_METHOD));
+        }
+        return targetOk.booleanValue();
+    }
+
     /** 扫 mods 目录，看有没有哪个 jar 带着 NEI 的服务端工具类。 */
-    private static boolean neiInstalled() {
+    private static synchronized boolean neiInstalled() {
+        if (neiPresent != null) return neiPresent.booleanValue();
+        boolean found = false;
+        for (File jar : jars()) {
+            if (entryContains(jar, TARGET_ENTRY, null)) {
+                found = true;
+                break;
+            }
+        }
+        neiPresent = Boolean.valueOf(found);
+        return found;
+    }
+
+    private static File[] jars() {
         File dir = new File("mods");
-        if (!dir.isDirectory()) return false;
-        File[] jars = dir.listFiles();
-        if (jars == null) return false;
-        for (File jar : jars) {
-            if (!jar.getName().toLowerCase().endsWith(".jar")) continue;
-            if (contains(jar, "codechicken/nei/NEIServerUtils.class")) return true;
+        if (!dir.isDirectory()) return new File[0];
+        File[] all = dir.listFiles();
+        if (all == null) return new File[0];
+        List<File> out = new ArrayList<File>();
+        for (File f : all) {
+            if (f.isFile() && f.getName().toLowerCase().endsWith(".jar")) out.add(f);
+        }
+        return out.toArray(new File[out.size()]);
+    }
+
+    private static boolean entryContains(String entry, String needle) {
+        for (File jar : jars()) {
+            if (entryContains(jar, entry, needle)) return true;
         }
         return false;
     }
 
-    private static boolean contains(File jar, String entry) {
+    /**
+     * 判断 jar 里有没有该条目；给了 {@code needle} 时再确认条目内容里出现过该字符串。
+     *
+     * <p>类文件的常量池以 UTF-8 明文保存方法名，所以直接在字节里搜索即可；
+     * 这里只用来决定「注入是否值得尝试」，宁可放过也不错杀。
+     */
+    private static boolean entryContains(File jar, String entry, String needle) {
         ZipFile zip = null;
         try {
             zip = new ZipFile(jar);
-            Enumeration<? extends ZipEntry> entries = zip.entries();
-            while (entries.hasMoreElements()) {
-                if (entry.equals(entries.nextElement().getName())) return true;
-            }
-        } catch (IOException ignored) {
+            ZipEntry e = zip.getEntry(entry);
+            if (e == null) return false;
+            if (needle == null) return true;
+            byte[] need = needle.getBytes("UTF-8");
+            byte[] data = readAll(zip.getInputStream(e));
+            return indexOf(data, need) >= 0;
+        } catch (Throwable ignored) {
+            return false;
         } finally {
             if (zip != null) {
                 try {
@@ -80,6 +147,37 @@ public class Plugin implements IMixinConfigPlugin {
                 } catch (IOException ignored) {}
             }
         }
-        return false;
+    }
+
+    private static byte[] readAll(InputStream in) throws IOException {
+        if (in == null) return new byte[0];
+        try {
+            byte[] buf = new byte[8192];
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream(16384);
+            int n;
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+            return bos.toByteArray();
+        } finally {
+            try {
+                in.close();
+            } catch (IOException ignored) {}
+        }
+    }
+
+    private static int indexOf(byte[] haystack, byte[] needle) {
+        if (needle.length == 0 || haystack.length < needle.length) return -1;
+        outer:
+        for (int i = 0; i <= haystack.length - needle.length; i++) {
+            for (int j = 0; j < needle.length; j++) {
+                if (haystack[i + j] != needle[j]) continue outer;
+            }
+            return i;
+        }
+        return -1;
+    }
+
+    /** 给 {@code /gtchat status} 一类的外部查询用：注入目标是否可用。 */
+    public static boolean targetPresent() {
+        return targetReady();
     }
 }
