@@ -1,12 +1,17 @@
 package com.huaxidesu.gtnchat.net;
 
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
+
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.network.NetworkManager;
 import net.minecraft.server.MinecraftServer;
 
 import com.huaxidesu.gtnchat.GTNHChat;
 import com.huaxidesu.gtnchat.client.ClientNet;
+import com.huaxidesu.gtnchat.config.Config;
 import com.huaxidesu.gtnchat.relay.ChatRelay;
+import io.netty.buffer.ByteBuf;
 
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
@@ -26,7 +31,20 @@ public final class ChatNet {
 
     public static final String CHANNEL = "gtnchat";
 
+    /**
+     * 代理转发用的通道名。
+     *
+     * <p>BungeeCord 的 {@code Forward} 子通道不走模组自己的通道：代理把载荷原样发回
+     * 目标后端时，外层通道固定是 {@code BungeeCord}（见 {@code DownstreamBridge}
+     * 里 {@code sendData("BungeeCord", data)}）。后端若没有在这个通道上注册处理器，
+     * {@code FMLProxyPacket.processPacket} 取到 null 通道会直接 return，
+     * <b>包被静默丢弃且没有任何日志</b> —— 表现就是发送侧一切正常、接收侧一条都收不到。
+     */
+    public static final String PROXY_CHANNEL = "BungeeCord";
+
     private static FMLEventChannel channel;
+    /** 代理通道上的处理器；只在服务端注册。 */
+    private static FMLEventChannel proxyChannel;
 
     private ChatNet() {}
 
@@ -37,6 +55,23 @@ public final class ChatNet {
             if (FMLCommonHandler.instance().getSide().isClient()) channel.register(new ClientHandler());
         } catch (Throwable t) {
             GTNHChat.LOG.warn("网络通道注册失败，跨服与成就上报将不可用", t);
+        }
+        registerProxyChannel();
+    }
+
+    /**
+     * 在 {@value #PROXY_CHANNEL} 通道上注册服务端处理器，接收代理转发来的帧。
+     *
+     * <p>只注册服务端方向：客户端不需要收代理转发的消息。
+     * 独立注册、失败只告警不抛出 —— 跨服不可用不应影响聊天格式化与成就。
+     */
+    private static void registerProxyChannel() {
+        if (FMLCommonHandler.instance().getSide().isClient()) return;
+        try {
+            proxyChannel = NetworkRegistry.INSTANCE.newEventDrivenChannel(PROXY_CHANNEL);
+            proxyChannel.register(new ProxyHandler());
+        } catch (Throwable t) {
+            GTNHChat.LOG.warn("代理转发通道注册失败，跨服消息将收不到", t);
         }
     }
 
@@ -73,6 +108,53 @@ public final class ChatNet {
         }
 
         /** 用连接反查玩家：不依赖帧里写的名字。 */
+        private static EntityPlayerMP playerOf(NetworkManager manager) {
+            MinecraftServer server = MinecraftServer.getServer();
+            if (server == null || manager == null) return null;
+            for (Object o : server.getConfigurationManager().playerEntityList) {
+                if (!(o instanceof EntityPlayerMP)) continue;
+                EntityPlayerMP p = (EntityPlayerMP) o;
+                if (p.playerNetServerHandler != null && p.playerNetServerHandler.netManager == manager) return p;
+            }
+            return null;
+        }
+    }
+
+    /**
+     * 代理转发帧的解析器：{@value #PROXY_CHANNEL} 通道上收到的载荷。
+     *
+     * <p>代理把发送端写的 {@code Forward/ALL/channel/长度/帧} 拆开后，以
+     * {@code writeUTF(子通道名) + writeShort(长度) + 帧} 重新封装再发回后端
+     * （见 {@code DownstreamBridge} 的 Forward 分支）。所以这里要先读子通道名，
+     * 只处理 {@code Config.relayChannel} 那一个，其余一律忽略 —— 同一通道上还有
+     * BungeeCord 自己的 {@code Connect}/{@code PlayerList} 等子通道消息。
+     */
+    public static final class ProxyHandler {
+
+        @SubscribeEvent
+        public void onPacket(FMLNetworkEvent.ServerCustomPacketEvent event) {
+            try {
+                ByteBuf payload = event.packet.payload();
+                if (payload == null) return;
+                DataInputStream in = new DataInputStream(
+                    new ByteArrayInputStream(bytesOf(payload)));
+                String subChannel = in.readUTF();
+                if (!Config.relayChannel.equals(subChannel)) return;
+                int len = in.readUnsignedShort();
+                byte[] frame = new byte[len];
+                in.readFully(frame);
+                ChatRelay.handle(frame, playerOf(event.manager));
+            } catch (Throwable t) {
+                if (Config.debug) GTNHChat.LOG.warn("处理代理转发帧失败", t);
+            }
+        }
+
+        private static byte[] bytesOf(ByteBuf buf) {
+            byte[] bytes = new byte[buf.readableBytes()];
+            buf.getBytes(0, bytes);
+            return bytes;
+        }
+
         private static EntityPlayerMP playerOf(NetworkManager manager) {
             MinecraftServer server = MinecraftServer.getServer();
             if (server == null || manager == null) return null;
