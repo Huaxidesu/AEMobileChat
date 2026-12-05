@@ -21,6 +21,7 @@ import com.huaxidesu.gtnchat.chat.ChatFormat;
 import com.huaxidesu.gtnchat.chat.ChatHeads;
 import com.huaxidesu.gtnchat.chat.McText;
 import com.huaxidesu.gtnchat.chat.TeamInfo;
+import com.huaxidesu.gtnchat.chat.VoltageInfo;
 import com.huaxidesu.gtnchat.chat.WorldNames;
 import com.huaxidesu.gtnchat.config.Config;
 import com.huaxidesu.gtnchat.config.Rule;
@@ -275,7 +276,7 @@ public class CommandGTNH implements ICommand {
 
     private void test(ICommandSender sender, String[] args) {
         if (args.length < 2) {
-            reply(sender, "/gtchat test chat <内容> | json <内容> | relayjson <内容> | bench [次数] | achievement <成就ID> | relay <内容> | nei | neiguard [字节数] [live] | item [物品名]");
+            reply(sender, "/gtchat test chat <内容> | json <内容> | relayjson <内容> | bench [次数] | achievement <成就ID> | relay <内容> | nei | neiguard [字节数] [live] | item [物品名] | voltage [玩家名]");
             return;
         }
         String kind = args[1].toLowerCase();
@@ -406,7 +407,53 @@ public class CommandGTNH implements ICommand {
             bench(sender, args.length > 2 ? args[2] : "20000");
             return;
         }
+        if ("voltage".equals(kind)) {
+            voltage(sender, args.length > 2 ? join(args, 2) : null);
+            return;
+        }
         reply(sender, "未知的测试类型: " + kind);
+    }
+
+    /**
+     * {@code /gtchat test voltage [玩家名]}：查出这个玩家被判成哪一档，以及每个档位的命中情况。
+     *
+     * <p>存在的理由：电压是「静默失败」最集中的地方 —— 里程碑 UUID 写错、任务库换了版本、
+     * BetterQuesting 没挂上，表现都是同一件事：什么也不显示，也不报错。
+     * 没有这条命令，只能靠猜。上一版把 UIV/UMV 的两个 UUID 判成「错的值」，
+     * 就是因为在日志里找不到任何线索。
+     *
+     * <p>查询会在主线程（命令本来就在主线程）直接读任务库，与生产路径同源。
+     */
+    private void voltage(ICommandSender sender, String name) {
+        if (!VoltageInfo.available()) {
+            reply(sender, "BetterQuesting 不可用，电压功能整体关闭");
+            reply(sender, "排查：确认装了 BetterQuesting，任务库已加载；本模组在首次用到时才探测");
+            return;
+        }
+        EntityPlayerMP target;
+        if (name == null || name.trim().isEmpty()) {
+            target = asPlayer(sender);
+            if (target == null) {
+                reply(sender, "控制台请指定玩家名：/gtchat test voltage <玩家名>");
+                return;
+            }
+        } else {
+            target = MinecraftServer.getServer().getConfigurationManager().func_152612_a(name.trim());
+            if (target == null) {
+                reply(sender, "玩家不在线: " + name.trim());
+                return;
+            }
+        }
+        String who = target.getCommandSenderName();
+        // 强制重算，绕过缓存，这样即便轮转还没轮到这名玩家也能看到真实结果
+        int index = VoltageInfo.refresh(target);
+        reply(sender, "=== " + who + " 电压诊断 ===");
+        reply(sender, "判定结果: " + VoltageInfo.describeIndex(index));
+        reply(sender, "缓存文案: [" + VoltageInfo.label(target.getUniqueID()) + "]");
+        reply(sender, "里程碑命中（从高到低，第一条命中的即判定档位）:");
+        for (String line : VoltageInfo.describeMilestones(target.getUniqueID())) {
+            reply(sender, "  " + line);
+        }
     }
 
     /**
@@ -646,7 +693,7 @@ public class CommandGTNH implements ICommand {
             return out;
         }
         if (args.length == 2 && "test".equalsIgnoreCase(args[0])) {
-            return Arrays.asList("chat", "json", "bench", "achievement", "relay", "relayjson", "nei", "neiguard", "item");
+            return Arrays.asList("chat", "json", "bench", "achievement", "relay", "relayjson", "nei", "neiguard", "item", "voltage", "team", "app");
         }
         if (args.length == 2 && "world".equalsIgnoreCase(args[0])) {
             return Arrays.asList("list", "set", "remove", "here");

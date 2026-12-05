@@ -297,4 +297,85 @@ public final class VoltageInfo {
         if (index < 0 || index >= NAMES.length) return "";
         return colorOf(index) + nameOf(index);
     }
+
+    // ------------------------------------------------------------------ 诊断
+
+    /**
+     * 把索引描述成人能读的一句话，用于 {@code /gtchat test voltage}。
+     *
+     * <p>负数是两种不同的「空」：{@link #STEAM} 是正常的蒸汽阶段，
+     * {@link #UNKNOWN} 是查不出来 —— 两者在界面上都表现为「不显示电压」，
+     * 但排查方向完全不同，因此必须分开说。
+     */
+    public static String describeIndex(int index) {
+        if (index == STEAM) return "蒸汽阶段（未进入 LV）";
+        if (index == UNKNOWN) return "未知（无法判定；见下方里程碑明细）";
+        if (index < 0 || index >= NAMES.length) return "越界索引 " + index;
+        return nameOf(index) + "（索引 " + index + "）";
+    }
+
+    /**
+     * 逐个档位列出「任务是否存在」与「该玩家是否完成」，供排查用。
+     *
+     * <p>返回的是纯文本行，颜色码已去掉 —— 这条回显是给服主看诊断结论的，
+     * 不要让它被 GT 的档位配色干扰。
+     */
+    public static java.util.List<String> describeMilestones(UUID playerId) {
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        check();
+        if (!available) {
+            out.add("BetterQuesting 不可用");
+            return out;
+        }
+        UUID questingId;
+        try {
+            questingId = (UUID) mGetQuestingUUID.invoke(null, findByUuid(playerId));
+        } catch (Throwable t) {
+            questingId = null;
+        }
+        // 任务库按 questing UUID 索引：离线/未登录玩家取不到，直接说明比给出错误结论好
+        UUID effective = questingId != null ? questingId : playerId;
+        if (questingId == null) {
+            out.add("（未能取到任务库 UUID，按玩家 UUID 直接查询，结果可能为空）");
+        }
+        for (int i = MILESTONES.length - 1; i >= 1; i--) {
+            long[] id = MILESTONES[i];
+            if (id == null) {
+                out.add(String.format("%-4s 无里程碑任务（该档位无法判定）", NAMES[i]));
+                continue;
+            }
+            UUID questId = new UUID(id[0], id[1]);
+            boolean exists = questExists(questId);
+            boolean done = exists && isComplete(effective, id[0], id[1]);
+            out.add(String.format("%-4s 任务%s  %s（%s）",
+                NAMES[i],
+                exists ? "存在" : "缺失",
+                done ? "已完成" : "未完成",
+                questId));
+        }
+        return out;
+    }
+
+    /** 里程碑任务是否真的在任务库里 —— 与「是否完成」是两回事，必须分开判。 */
+    private static boolean questExists(UUID questId) {
+        try {
+            return mGetQuest.invoke(questDb, questId) != null;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 按玩家 UUID 反查在线玩家对象，只为拿到 questing UUID。只在主线程调用。 */
+    private static EntityPlayer findByUuid(UUID playerId) {
+        try {
+            net.minecraft.server.MinecraftServer server = net.minecraft.server.MinecraftServer.getServer();
+            if (server == null) return null;
+            for (Object o : server.getConfigurationManager().playerEntityList) {
+                if (!(o instanceof EntityPlayer)) continue;
+                EntityPlayer p = (EntityPlayer) o;
+                if (playerId.equals(p.getUniqueID())) return p;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
 }

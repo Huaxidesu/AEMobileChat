@@ -210,8 +210,13 @@ public class GTNHChat {
      * 会拖慢服务端。因此按轮转方式分散：每 {@link #INTERVAL_TICKS} tick 检查一个玩家，
      * 玩家越多整体刷新周期越长，但单 tick 开销恒定。
      *
-     * <p>正常升档会先由任务完成事件触发即时刷新（见 {@code VoltageEvents}），
-     * 这里只是兜底：队伍共享进度、事件遗漏、任务库重载都靠它收敛。
+     * <p><b>没有「任务完成即播」这条路径</b>：本模组不订阅 BetterQuesting 的事件，
+     * 升档检测<b>只有</b>这里的轮转一处。因此从玩家做完里程碑任务到播报之间，
+     * 存在一个轮转延迟：<b>约「在线人数 × 1 秒」</b>（10 人约 10 秒，40 人约 40 秒）。
+     *
+     * <p>这段注释上一版写的是「正常升档会先由任务完成事件触发即时刷新（见
+     * {@code VoltageEvents}）」，但 {@code VoltageEvents} 这个类<b>从未存在</b>
+     * —— 那句注释描述的是没写的东西，会让人以为延迟不存在。
      */
     static final class VoltageTicker {
 
