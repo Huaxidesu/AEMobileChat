@@ -51,6 +51,24 @@ public final class Config {
      */
     public static int relayMinProtocol = 1;
     public static boolean relayKeepClick = false;
+    /**
+     * 灰化的出厂默认值。
+     *
+     * <p>解析时必须用它、不能用字段自己当前的值作缺省：{@code Config.reload()} 整体重载，
+     * 若缺省取字段现值，那么「先把 {@code gray-remote} 改成 false、再把这行删掉」
+     * 会一直停在 false —— 配置里已经没有这个键，行为却回不到默认，排查时极难发现。
+     * 这类「删掉键应当回到出厂值」的默认值都要写成独立常量。
+     */
+    public static final boolean RELAY_GRAY_REMOTE_DEFAULT = true;
+
+    /**
+     * 别的子服转发来的<b>玩家聊天</b>是否整条灰化。
+     *
+     * <p>只影响接收端：本服自己的聊天、以及本服发出的消息在别服的表现，
+     * 各自按那台服的配置走。系统播报不受本开关控制 —— 它一直是灰的
+     * （见 {@code ChatRelay.renderBroadcast}），且带来源服前缀。
+     */
+    public static boolean relayGrayRemote = RELAY_GRAY_REMOTE_DEFAULT;
     /** 跨服消息是否额外写一条带来源的日志（便于在控制台检索日志） */
     public static boolean relayLog = true;
 
@@ -153,6 +171,7 @@ public final class Config {
                 relayMinProtocol = relayProtocol;
             }
             relayKeepClick = bool(relay.get("keep-click"), relayKeepClick);
+            relayGrayRemote = bool(relay.get("gray-remote"), RELAY_GRAY_REMOTE_DEFAULT);
             relayLog = bool(relay.get("log"), relayLog);
 
             Map<String, Object> bc = map(root.get("broadcast"));

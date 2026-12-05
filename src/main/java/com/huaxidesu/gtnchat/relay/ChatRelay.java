@@ -42,6 +42,14 @@ import com.huaxidesu.gtnchat.util.Reflect;
  *
  * <p>帧里带来源标识和消息序号：来源标识用来丢弃回环到达的本服消息，序号用于后备去重。
  * 协议版本不一致的帧直接丢弃，避免两代版本共存时出现无法识别的字段。
+ *
+ * <p><b>接收端的着色规则</b>（区分「这条是不是本服发生的」）：
+ * <ul>
+ *   <li><b>玩家聊天</b>：整条灰化，见 {@link ChatFormat#grayOut}。不额外加来源前缀 ——
+ *       行首的 {@code {server}} 片段本来就显示来源服名，灰化后已经能区分；</li>
+ *   <li><b>系统播报</b>：统一渲染成 {@code §8[来源服] §7正文}，带来源前缀；</li>
+ *   <li><b>成就</b>：用本服的成就模板渲染，不灰化（它本来就是一条中性公告）。</li>
+ * </ul>
  */
 public final class ChatRelay {
 
@@ -413,8 +421,10 @@ public final class ChatRelay {
                 // 队伍颜色必须一起还原，否则跨服消息里的名字会掉回默认青色，
                 // 与本服同一个人在聊天里的颜色对不上 —— 一眼就能看出「这条是从别的服来的」。
                 ctx.teamColor = teamColor;
-                IChatComponent line = ChatFormat.render(ctx, rule(ruleName));
-                // 手机端据此把消息归到玩家气泡，并标注来自哪台服务器
+                IChatComponent line = renderRemote(ctx, ruleName);
+                // 手机端据此把消息归到玩家气泡，并标注来自哪台服务器。
+                // 传的是灰化后的同一个对象：手机端按对象身份认领这次广播，
+                // 换了对象或原地修改都会让两侧配色对不上。
                 MobileBridge.push(line, sender, world, message, originDisplay, true, MobileBridge.KIND_GAME,
                     team, teamColor);
                 MinecraftServer.getServer().getConfigurationManager().sendChatMsg(line);
@@ -660,6 +670,45 @@ public final class ChatRelay {
     }
 
     // ------------------------------------------------------------------ 调试
+
+    /**
+     * 跨服玩家聊天的接收端渲染：按发送端的规则渲好，再按开关整条灰化。
+     *
+     * <p>生产路径（{@link #handleChat}）与测试路径（{@link #renderRemoteDebug}）
+     * 都只走这一个入口 —— 早先测试单独手渲过一次，结果接收端的着色改动在测试里看不见，
+     * 这正是「灰化」长期以为已实现、实际却没生效的原因。渲染决策只能有一处。
+     */
+    private static IChatComponent renderRemote(ChatFormat.Ctx ctx, String ruleName) {
+        IChatComponent line = ChatFormat.render(ctx, rule(ruleName));
+        // 必须压在渲染之后：发送端的规则写的是金色括号、队伍色名字、管理员红名，
+        // 只覆盖行首那一小段没有用，后面的颜色码会把整行重新上色。
+        // 开关只作用在接收端，本服聊天走 GTNHChat 的渲染路径，不受影响。
+        if (Config.relayGrayRemote) line = ChatFormat.grayOut(line);
+        // 真正下发的对象是否已变灰，只有把组件序列化出来才算证据 ——
+        // 灰化是在渲染之后追加的一步，写错位置（例如只灰化了返回给测试的副本）
+        // 会让「测试通过、玩家看到的还是彩色」同时成立。仅在 debug 打开时输出。
+        if (Config.debug) GTNHChat.LOG.info("[跨服] 下发组件: " + com.huaxidesu.gtnchat.util.Reflect.toJson(line));
+        return line;
+    }
+
+    /**
+     * 测试用：按<b>接收端真实路径</b>渲染一条跨服玩家聊天，只返回组件、不广播。
+     *
+     * <p>存在的理由同 {@link #renderRemote}：{@code /gtchat test relay} 早先另建了一个 ctx
+     * 手工渲染，与真实接收路径不是同一条代码 —— 接收端漏掉的改动在测试里永远看不见。
+     */
+    public static IChatComponent renderRemoteDebug(String originDisplay, String sender, String world,
+        String worldId, String worldDim, String message, String ruleName) {
+        ChatFormat.Ctx ctx = new ChatFormat.Ctx();
+        ctx.player = sender;
+        ctx.world = world;
+        ctx.worldId = worldId;
+        ctx.worldDim = worldDim;
+        ctx.server = originDisplay;
+        ctx.message = ChatFormat.sanitize(message);
+        ctx.keepClick = Config.relayKeepClick;
+        return renderRemote(ctx, ruleName);
+    }
 
     /** 构造一条「来自其它服务器」的聊天，用来在没有第二个服务器时验证接收链路。 */
     public static void debugInject(String originId, String originDisplay, String sender, String message) {

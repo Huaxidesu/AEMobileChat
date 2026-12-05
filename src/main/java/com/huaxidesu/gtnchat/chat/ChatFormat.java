@@ -13,6 +13,7 @@ import net.minecraft.event.ClickEvent;
 import net.minecraft.event.HoverEvent;
 import net.minecraft.util.ChatComponentText;
 import net.minecraft.util.ChatStyle;
+import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.util.IChatComponent;
 
 import com.huaxidesu.gtnchat.config.Config;
@@ -209,6 +210,47 @@ public final class ChatFormat {
         ChatComponentText root = new ChatComponentText("");
         McText.append(root, text == null ? "" : text);
         return root;
+    }
+
+    /**
+     * 把整条消息的颜色压成灰色，保留加粗、斜体等格式位与悬停、点击。
+     *
+     * <p><b>为什么需要它</b>：跨服消息在接收端用发送端的规则渲染，括号仍是金色、
+     * 名字仍是队伍色 —— 只在行首加一个灰色前缀没有用，后面的颜色码会把整行重新上色，
+     * 看起来和本服消息没有区别。灰化必须覆盖整棵组件树才成立。
+     *
+     * <p><b>只改颜色，不动其它样式</b>：{@code &l} 这类格式与「来自哪个服」无关，
+     * 抹掉会让消息丢失原有层次。悬停与点击是功能而非配色，一律保留。
+     *
+     * <p><b>不进入悬停子树</b>：悬停里的电压带 GT 原生颜色（如 {@code §eHV}），
+     * 那是物品提示口径的一部分，压成灰就和格雷的档位配色对不上了。
+     * 本方法只遍历 {@code getSiblings()} 这条正文链，悬停组件原样保留。
+     *
+     * <p><b>返回新树，不修改入参</b>：同一个组件对象随后还要交给手机端，
+     * 手机端按对象身份认领这次广播，在原地改会让手机端与游戏内的配色不一致。
+     */
+    public static IChatComponent grayOut(IChatComponent root) {
+        return grayOut(root, EnumChatFormatting.GRAY);
+    }
+
+    /** 指定灰度的重载，供「来源服深灰、正文浅灰」这类分级使用。 */
+    public static IChatComponent grayOut(IChatComponent node, EnumChatFormatting gray) {
+        if (node == null) return null;
+        IChatComponent copy = node.createCopy();
+        paint(copy, gray == null ? EnumChatFormatting.GRAY : gray);
+        return copy;
+    }
+
+    /** 递归压平正文链的颜色。{@code createCopy} 已复制整棵子树，这里只覆盖颜色位。 */
+    private static void paint(IChatComponent node, EnumChatFormatting color) {
+        if (node == null) return;
+        ChatStyle style = node.getChatStyle();
+        style = style == null ? new ChatStyle() : style.createShallowCopy();
+        style.setColor(color);
+        node.setChatStyle(style);
+        for (Object child : node.getSiblings()) {
+            if (child instanceof IChatComponent) paint((IChatComponent) child, color);
+        }
     }
 
     /**

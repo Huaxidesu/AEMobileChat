@@ -75,6 +75,7 @@ public class CommandGTNH implements ICommand {
             reply(sender, "跨服转发: " + (Config.relayEnabled ? "开" : "关") + "，通道 " + Config.relayChannel
                 + "，协议 " + Config.relayProtocol + "（接受 " + Config.relayMinProtocol + "~" + Config.relayProtocol + "）");
             reply(sender, "服务端能力: " + Caps.describeServer(ChatRelay.serverCaps()));
+            reply(sender, "跨服灰化: " + (Config.relayGrayRemote ? "开（别的子服的玩家聊天整条变灰）" : "关（远端聊天保留原配色）"));
             reply(sender, "客户端回执: " + Clients.summary());
             reply(sender, "成就公告: " + (Config.achievementEnabled ? "开" : "关")
                 + "，NEI 桥: " + (NeiLink.available() ? (NeiLink.hookApplied() ? "可用（已注入）" : "可用（未注入）") : "不可用"));
@@ -274,7 +275,7 @@ public class CommandGTNH implements ICommand {
 
     private void test(ICommandSender sender, String[] args) {
         if (args.length < 2) {
-            reply(sender, "/gtchat test chat <内容> | json <内容> | bench [次数] | achievement <成就ID> | relay <内容> | nei | neiguard [字节数] [live] | item [物品名]");
+            reply(sender, "/gtchat test chat <内容> | json <内容> | relayjson <内容> | bench [次数] | achievement <成就ID> | relay <内容> | nei | neiguard [字节数] [live] | item [物品名]");
             return;
         }
         String kind = args[1].toLowerCase();
@@ -314,11 +315,12 @@ public class CommandGTNH implements ICommand {
         if ("relay".equals(kind)) {
             String text = join(args, 2);
             ChatRelay.debugInject("test-origin", "测试服", "Steve", text);
-            // 没有玩家时把接收端渲染出来的样子回显，方便核对来源服务器名与格式
-            ChatFormat.Ctx ctx = sample();
-            ctx.server = "测试服";
-            ctx.message = ChatFormat.sanitize(text);
-            reply(sender, "接收端渲染: " + describe(ChatFormat.render(ctx, Config.rules.isEmpty() ? null : Config.rules.get(Config.rules.size() - 1))));
+            // 没有玩家时把接收端渲染出来的样子回显，方便核对来源服务器名与格式。
+            // 走 ChatRelay.renderRemote 而不是在这里另建一个 ctx 手渲：
+            // 手渲会绕过接收端的灰化，改坏了也看不出区别 —— 这正是「灰化未实现」
+            // 长期没被发现的原因（验证路径与真实路径不是同一条）。
+            reply(sender, "接收端渲染: " + describe(ChatRelay.renderRemoteDebug(
+                "测试服", "Steve", "主世界", "world", "0", text, "")));
             return;
         }
         if ("nei".equals(kind)) {
@@ -388,6 +390,14 @@ public class CommandGTNH implements ICommand {
             }
             ctx.message = ChatFormat.sanitize(text);
             IChatComponent line = ChatFormat.render(ctx, rule != null ? rule : (Config.rules.isEmpty() ? null : Config.rules.get(Config.rules.size() - 1)));
+            String json = com.huaxidesu.gtnchat.util.Reflect.toJson(line);
+            reply(sender, json.isEmpty() ? "序列化失败" : json);
+            return;
+        }
+        if ("relayjson".equals(kind)) {
+            String text = join(args, 2);
+            IChatComponent line = ChatRelay.renderRemoteDebug(
+                "测试服", "Steve", "主世界", "world", "0", text, "");
             String json = com.huaxidesu.gtnchat.util.Reflect.toJson(line);
             reply(sender, json.isEmpty() ? "序列化失败" : json);
             return;
@@ -591,7 +601,10 @@ public class CommandGTNH implements ICommand {
         sb.append('<').append(text).append('>');
         ChatStyle style = node.getChatStyle();
         if (style != null) {
-            if (style.getColor() != null) sb.append("(color=").append(style.getColor()).append(')');
+            // 用枚举名而不是 getColor()：EnumChatFormatting.toString() 返回的是 § 控制码，
+            // 控制台里会连同 § 一起被渲染成空白，回显就成了「(color=)」——
+            // 灰化这类改动恰恰只有颜色能看出来，读不到颜色等于无法验证。
+            if (style.getColor() != null) sb.append("(color=").append(style.getColor().name()).append(')');
             if (style.getChatClickEvent() != null) {
                 sb.append("(click=").append(style.getChatClickEvent().getAction()).append(':')
                     .append(style.getChatClickEvent().getValue()).append(')');
@@ -633,7 +646,7 @@ public class CommandGTNH implements ICommand {
             return out;
         }
         if (args.length == 2 && "test".equalsIgnoreCase(args[0])) {
-            return Arrays.asList("chat", "json", "bench", "achievement", "relay", "nei", "neiguard", "item");
+            return Arrays.asList("chat", "json", "bench", "achievement", "relay", "relayjson", "nei", "neiguard", "item");
         }
         if (args.length == 2 && "world".equalsIgnoreCase(args[0])) {
             return Arrays.asList("list", "set", "remove", "here");
