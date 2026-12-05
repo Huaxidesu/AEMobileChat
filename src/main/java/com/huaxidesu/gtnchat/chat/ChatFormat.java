@@ -120,6 +120,13 @@ public final class ChatFormat {
         public String teamRank = "";
         /** 队伍颜色码字符（{@code 9} / {@code b} …），给样式里的 {@code {teamcolor}} 用 */
         public String teamColor = TeamInfo.DEFAULT_COLOR;
+        /**
+         * 玩家当前电压，已带 GT 原生颜色码（如 {@code §eHV}）。
+         *
+         * <p>渲染时统一去掉颜色码再交给样式拼 —— 电压在 TAB 与聊天里应该跟着
+         * 名字的颜色走，而不是把 GT 的黄色原样带进聊天行的配色。
+         */
+        public String voltage = "";
         /** 是否保留点击动作。跨服消息默认不保留。 */
         public boolean keepClick = true;
         /** 只有 {@code {item}} 用得到，NEI 物品链接用组件而不是纯文本。 */
@@ -189,6 +196,19 @@ public final class ChatFormat {
     /** 基准测试用：跳过布局缓存，每次都重新编译。 */
     public static IChatComponent renderUncached(Ctx ctx, String layout) {
         return renderTokens(compile(layout == null ? "" : layout).tokens, ctx);
+    }
+
+    /**
+     * 把一段带 {@code &} 颜色码的纯文本渲染成组件，不套任何规则布局。
+     *
+     * <p>给系统播报用（电压升档、跨服转发来的提示）：这类消息没有玩家、世界、队伍这些字段，
+     * 走 {@link #render(Ctx, String)} 反而要给一堆空值。颜色码解析沿用同一套实现，
+     * 保证 {@code &e} 与本服其它消息的表现一致。
+     */
+    public static IChatComponent renderPlain(String text) {
+        ChatComponentText root = new ChatComponentText("");
+        McText.append(root, text == null ? "" : text);
+        return root;
     }
 
     /**
@@ -342,13 +362,48 @@ public final class ChatFormat {
         boolean first = true;
         for (String template : lines) {
             String value = expand(template, ctx, false);
-            // 占位符解析成空时只剩下颜色码（"&8{worldid}" 会留下 "&8"），一并当作空行跳过
-            if (template != null && !template.isEmpty() && !hasVisible(value)) continue;
+            // 手写的空串用来分隔段落，保留
+            if (template == null || template.isEmpty()) {
+                if (!first) root.appendSibling(new ChatComponentText("\n"));
+                first = false;
+                continue;
+            }
+            // 模板里的占位符全解析成空时整行跳过。
+            // 不能只看「展开后有没有可见文字」—— "&6电压: {voltage}" 即使 {voltage} 为空，
+            // 前面的「电压: 」仍然是可见文字，于是会渲染出一行只有标签没有值的空话。
+            if (placeholdersAllEmpty(template, ctx)) continue;
             if (!first) root.appendSibling(new ChatComponentText("\n"));
             first = false;
             McText.append(root, value);
         }
         return root;
+    }
+
+    /**
+     * 模板里的所有占位符是否都展开成空。
+     *
+     * <p>用于决定悬停的某一行要不要整行省略。规则：
+     * <ul>
+     *   <li>模板里没有占位符 → 不算全空（那是管理员手写的固定文案，要显示）</li>
+     *   <li>有占位符且至少一个展开出非空内容 → 不算全空</li>
+     *   <li>有占位符但全部为空 → 整行跳过，避免留下「电压: 」这类只有标签的空行</li>
+     * </ul>
+     */
+    private static boolean placeholdersAllEmpty(String template, Ctx ctx) {
+        boolean sawPlaceholder = false;
+        int i = 0;
+        while (i < template.length()) {
+            int open = template.indexOf('{', i);
+            if (open < 0) break;
+            int close = template.indexOf('}', open);
+            if (close < 0) break;
+            String key = template.substring(open + 1, close);
+            sawPlaceholder = true;
+            String v = builtin(key, ctx);
+            if (v != null && hasVisible(v)) return false;
+            i = close + 1;
+        }
+        return sawPlaceholder;
     }
 
     private static ClickEvent.Action clickAction(String name) {
@@ -388,7 +443,8 @@ public final class ChatFormat {
     private static boolean isBuiltin(String key) {
         return "server".equals(key) || "world".equals(key) || "player".equals(key)
                 || "team".equals(key) || "teamdesc".equals(key) || "teamrank".equals(key)
-                || "teamcolor".equals(key) || "worldid".equals(key) || "worlddim".equals(key);
+                || "teamcolor".equals(key) || "worldid".equals(key) || "worlddim".equals(key)
+                || "voltage".equals(key);
     }
 
     private static String builtin(String key, Ctx ctx) {
@@ -398,6 +454,14 @@ public final class ChatFormat {
         if ("world".equals(key)) return ctx.world == null ? "" : ctx.world;
         if ("worldid".equals(key)) return clean(ctx.worldId);
         if ("worlddim".equals(key)) return clean(ctx.worldDim);
+        // 电压：取值已带 GT 原生颜色码（如 §eHV）。这里不能 clean ——
+        // clean 会把 §e 一起剥掉，悬停里的电压就掉成白色，与 GT 物品提示对不上。
+        // 只把 & 换成 § 后原样返回，颜色由 GT 的 TIER_COLORS 决定。
+        if ("voltage".equals(key)) {
+            String v = ctx.voltage == null ? "" : ctx.voltage;
+            if (v.isEmpty()) return "";
+            return v.indexOf('&') >= 0 ? v.replace('&', '\u00a7') : v;
+        }
         if ("player".equals(key)) return clean(ctx.player);
         if ("team".equals(key)) return clean(ctx.team);
         if ("teamdesc".equals(key)) return clean(ctx.teamDesc);

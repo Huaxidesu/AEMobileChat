@@ -46,6 +46,7 @@ player:
   text: '{teamcolor}{player}'
   hover:
     - '&6玩家名称: &f{player}'
+    - '&6电压: &f{voltage}'
     - ''
     - '&c点击与我聊天'
   click:
@@ -59,6 +60,7 @@ playerop:
   hover:
     - '&6名字: &c{player}'
     - '&c管理员'
+    - '&6电压: &f{voltage}'
     - '&6团队: &b{team}'
     - '&6团队职务: &e{teamrank}'
   click:

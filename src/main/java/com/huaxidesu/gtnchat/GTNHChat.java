@@ -13,6 +13,7 @@ import com.huaxidesu.gtnchat.bridge.MobileBridge;
 import com.huaxidesu.gtnchat.chat.ChatFormat;
 import com.huaxidesu.gtnchat.chat.ChatHeads;
 import com.huaxidesu.gtnchat.chat.TeamInfo;
+import com.huaxidesu.gtnchat.chat.VoltageInfo;
 import com.huaxidesu.gtnchat.chat.WorldNames;
 import com.huaxidesu.gtnchat.client.ClientSetup;
 import com.huaxidesu.gtnchat.command.CommandGTNH;
@@ -141,6 +142,11 @@ public class GTNHChat {
                     // 队伍名和玩家名都用 ServerUtilities 里配的队伍颜色
                     ctx.teamColor = team.color;
                 }
+                // 电压：本服聊天与跨服消息都要能显示，取缓存不查任务库
+                ctx.voltage = VoltageInfo.label(player.getUniqueID());
+                if (Config.debug) {
+                    LOG.info("悬停电压: " + player.getCommandSenderName() + " -> [" + ctx.voltage + "]");
+                }
 
                 final IChatComponent line = ChatFormat.render(ctx, rule);
                 final String ruleName = rule.name;
@@ -175,12 +181,15 @@ public class GTNHChat {
             if (event.phase == TickEvent.Phase.END) MainThread.drain();
             // 只 stat 一次 mtime，文件没变就什么都不做
             if (event.phase == TickEvent.Phase.END) WorldNames.reloadIfChanged();
+            if (event.phase == TickEvent.Phase.END) VoltageTicker.tick();
         }
 
         @SubscribeEvent
         public void onLogin(PlayerEvent.PlayerLoggedInEvent event) {
             if (!(event.player instanceof EntityPlayerMP)) return;
             ChatRelay.sendHello((EntityPlayerMP) event.player);
+            // 进服先算一次电压但不播报，作为「升级检测」的基线
+            VoltageInfo.prime(event.player);
         }
 
         @SubscribeEvent
@@ -190,6 +199,66 @@ public class GTNHChat {
             ChatRelay.clearClientMod(event.player.getCommandSenderName());
             // 客户端能力同理：玩家退出后，头像留边的判定要随之更新
             ChatHeads.clear(event.player.getCommandSenderName());
+            VoltageInfo.clear(event.player.getUniqueID());
+        }
+    }
+
+    /**
+     * 电压档位的定时复核。
+     *
+     * <p>BetterQuesting 的任务数据库读操作无锁，只能在主线程查；而玩家上千、每 tick 全扫
+     * 会拖慢服务端。因此按轮转方式分散：每 {@link #INTERVAL_TICKS} tick 检查一个玩家，
+     * 玩家越多整体刷新周期越长，但单 tick 开销恒定。
+     *
+     * <p>正常升档会先由任务完成事件触发即时刷新（见 {@code VoltageEvents}），
+     * 这里只是兜底：队伍共享进度、事件遗漏、任务库重载都靠它收敛。
+     */
+    static final class VoltageTicker {
+
+        /** 每个玩家之间的间隔：20 tick = 1 秒查一个，10 人在线约 10 秒轮完一遍 */
+        private static final int INTERVAL_TICKS = 20;
+
+        private static int counter;
+        private static int cursor;
+
+        private VoltageTicker() {}
+
+        static void tick() {
+            if (!Config.voltageAnnounce && !VoltageInfo.available()) return;
+            if (++counter < INTERVAL_TICKS) return;
+            counter = 0;
+
+            MinecraftServer server = MinecraftServer.getServer();
+            if (server == null) return;
+            java.util.List<?> players = server.getConfigurationManager().playerEntityList;
+            if (players.isEmpty()) return;
+            if (cursor >= players.size()) cursor = 0;
+
+            Object o = players.get(cursor++);
+            if (!(o instanceof EntityPlayerMP)) return;
+            EntityPlayerMP player = (EntityPlayerMP) o;
+
+            int upgraded = VoltageInfo.refreshAndDetectUpgrade(player);
+            if (upgraded == -2) return;
+            if (upgraded >= 0 || upgraded == -1) announce(player, upgraded);
+        }
+
+        /** 升档播报：本服显示原样，同时跨服同步（接收端灰化）。 */
+        private static void announce(EntityPlayerMP player, int index) {
+            if (!Config.voltageAnnounce) return;
+            String label = VoltageInfo.labelOfIndex(index);
+            if (label.isEmpty()) return;
+            String text = Config.voltageLayout.replace("{player}", player.getCommandSenderName())
+                .replace("{voltage}", label);
+            final IChatComponent line = ChatFormat.renderPlain(text);
+            MainThread.submit(new Runnable() {
+
+                @Override
+                public void run() {
+                    MinecraftServer.getServer().getConfigurationManager().sendChatMsg(line);
+                    ChatRelay.forwardBroadcast(text);
+                }
+            });
         }
     }
 }

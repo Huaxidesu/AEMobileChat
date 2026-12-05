@@ -54,6 +54,15 @@ public final class Config {
     /** 跨服消息是否额外写一条带来源的日志（便于在控制台检索日志） */
     public static boolean relayLog = true;
 
+    /** 系统播报跨服同步总开关（BanItem / 管理播报 / 高频红石 / 核爆 / say 等） */
+    public static boolean broadcastEnabled = true;
+    /** 单条跨服播报的最大字符数，超出截断：播报里可能有坐标与物品名，留足但不放任 */
+    public static int broadcastMaxLength = 256;
+    /** 玩家升入新电压档时的全服播报 */
+    public static boolean voltageAnnounce = true;
+    /** 电压播报的文案，{@code {player}} 与 {@code {voltage}} 会被替换 */
+    public static String voltageLayout = "&e{player} &7已进入 &f{voltage} &7阶段";
+
     public static boolean achievementEnabled = true;
     public static String achievementLayout = "&e{player} &7达成了成就 &b{achievement}";
 
@@ -146,6 +155,13 @@ public final class Config {
             relayKeepClick = bool(relay.get("keep-click"), relayKeepClick);
             relayLog = bool(relay.get("log"), relayLog);
 
+            Map<String, Object> bc = map(root.get("broadcast"));
+            broadcastEnabled = bool(bc.get("enabled"), broadcastEnabled);
+            broadcastMaxLength = num(bc.get("max-length"), broadcastMaxLength);
+            if (broadcastMaxLength < 32) broadcastMaxLength = 32;
+            voltageAnnounce = bool(bc.get("voltage-announce"), voltageAnnounce);
+            voltageLayout = str(bc.get("voltage-layout"), voltageLayout);
+
             Map<String, Object> ach = map(root.get("achievements"));
             achievementEnabled = bool(ach.get("enabled"), achievementEnabled);
             achievementLayout = str(ach.get("layout"), achievementLayout);
@@ -197,8 +213,35 @@ public final class Config {
                 hover.add((String) rawHover);
             }
             Map<String, Object> click = map(body.get("click"));
-            styles.put(e.getKey(), new Style(text, hover, str(click.get("action"), ""), str(click.get("value"), "")));
+            List<String> finalHover = ensureVoltageHover(e.getKey(), hover);
+            styles.put(e.getKey(), new Style(text, finalHover, str(click.get("action"), ""), str(click.get("value"), "")));
         }
+    }
+
+    /**
+     * 给名字片段的悬停补一行电压。
+     *
+     * <p>已有服务器的 {@code style.yml} 是旧版本写出的，不会自动补新占位符 ——
+     * {@link #ensure} 只在文件不存在时才落默认值。而「升级后悬停里看不到电压」
+     * 是必然发生的，因此在这里补。已有 {@code {voltage}} 就不重复加。
+     *
+     * <p>插入位置按片段区分：玩家的悬停第一行是名字，电压跟在后面；
+     * 管理员的悬停里第一行是名字、第二行是「管理员」标记，电压放在标记之后，
+     * 这样「管理员」这个身份仍然紧跟名字，不会被电压隔开。
+     */
+    private static List<String> ensureVoltageHover(String styleName, List<String> hover) {
+        if (!"player".equals(styleName) && !"playerop".equals(styleName)) return hover;
+        for (String line : hover) {
+            if (line != null && line.contains("{voltage}")) return hover;
+        }
+        int insertAt = "playerop".equals(styleName) ? Math.min(2, hover.size()) : Math.min(1, hover.size());
+        List<String> out = new ArrayList<String>(hover.size() + 1);
+        out.addAll(hover.subList(0, insertAt));
+        // 电压值自带 GT 原生颜色（如 §eHV），因此这里不能再用 &f 覆盖它
+        out.add("&6电压: {voltage}");
+        out.addAll(hover.subList(insertAt, hover.size()));
+        GTNHChat.LOG.info("已为样式片段 " + styleName + " 的悬停补上电压行");
+        return out;
     }
 
     private static String read(String name) throws Exception {

@@ -23,6 +23,8 @@ import com.huaxidesu.gtnchat.bridge.MobileBridge;
 import com.huaxidesu.gtnchat.chat.ChatFormat;
 import com.huaxidesu.gtnchat.chat.ChatHeads;
 import com.huaxidesu.gtnchat.chat.TeamInfo;
+import com.huaxidesu.gtnchat.chat.VoltageInfo;
+import com.huaxidesu.gtnchat.chat.WorldNames;
 import com.huaxidesu.gtnchat.config.Config;
 import com.huaxidesu.gtnchat.config.Rule;
 import com.huaxidesu.gtnchat.nei.NeiLink;
@@ -58,6 +60,18 @@ public final class ChatRelay {
      * 不能的话由它自己发，否则手机端一条成就都收不到（客户端没装本模组时就是这样）。
      */
     public static final byte TYPE_CLIENT_READY = 7;
+    /**
+     * 通用系统播报：BanItem 没收、管理操作、高频红石、核爆、控制台与 RCON 的 {@code say}、
+     * 玩家进出子服等。
+     *
+     * <p>这些播报分散在 Bukkit 插件（BanItem / HorizonAdminMonitor / NeverLag）与 Forge 模组
+     * （EZNuclear）里，它们之间没有可用的公共接口 —— Crucible 虽是混合端，但插件与模组的
+     * 类加载器隔离。因此由各来源在自己的公开播报入口调用本模组的发布方法，统一走这一帧。
+     *
+     * <p>载荷只有一段纯文本：接收端重新渲染成「灰色 + 来源服前缀」，不携带发送端的样式，
+     * 各服的聊天风格因此各自一致。
+     */
+    public static final byte TYPE_BROADCAST = 8;
 
     private static final byte[] MAGIC = { 'G', 'T', 'C', '1' };
     /**
@@ -92,6 +106,34 @@ public final class ChatRelay {
 
     // ------------------------------------------------------------------ 发送
 
+    /**
+     * 把一条系统播报发给其它子服。
+     *
+     * <p>供 Bukkit 插件与其它 Forge 模组调用：它们在各自的公开播报入口调一次，
+     * 本服照常显示，其它服收到灰色副本。**必须在主线程调用**（`send` 要用玩家连接做载体）。
+     *
+     * <p>不做前缀白名单过滤 —— 调用方已经明确表示「这是一条要公开的播报」，
+     * 在这里再按文本猜一次只会漏掉改过文案的播报。噪音控制在调用方。
+     *
+     * @param text 纯文本（可含 {@code §} 颜色码，接收端会统一去掉）
+     */
+    public static void forwardBroadcast(String text) {
+        if (!Config.relayEnabled || !Config.broadcastEnabled) return;
+        String body = ChatFormat.sanitize(text);
+        if (body.isEmpty()) return;
+        if (body.length() > Config.broadcastMaxLength) {
+            body = body.substring(0, Config.broadcastMaxLength);
+        }
+        try {
+            Out out = new Out(TYPE_BROADCAST);
+            out.writeUtf(body);
+            send(out, null);
+            if (Config.debug) GTNHChat.LOG.info("跨服播报已发出: " + body);
+        } catch (Throwable t) {
+            GTNHChat.LOG.warn("跨服播报发送失败", t);
+        }
+    }
+
     /** 把一条玩家聊天发给其它服务器。必须在主线程调用。 */
     public static void forwardChat(EntityPlayerMP sender, String message, String ruleName) {
         if (!Config.relayEnabled) return;
@@ -108,6 +150,12 @@ public final class ChatRelay {
             out.writeUtf(team == null ? "" : team.rank);
             // 队伍颜色是最后加的（1.1.0）：旧接收端读到 EOF 就按缺失处理，不会解析失败
             out.writeUtf(team == null ? "" : team.color);
+            // 1.4.2 追加：世界标识、维度、电压。
+            // 悬停里的「维度标识」在跨服消息上一直为空，因为帧里只有世界显示名；
+            // 电压是新增字段，接收端拼名字悬停时用。同样只在尾部追加，旧接收端忽略。
+            out.writeUtf(WorldNames.ofId(sender));
+            out.writeUtf(String.valueOf(sender.worldObj.provider.dimensionId));
+            out.writeUtf(VoltageInfo.label(sender.getUniqueID()));
             send(out, sender);
         } catch (Throwable t) {
             GTNHChat.LOG.warn("跨服聊天发送失败", t);
@@ -294,6 +342,9 @@ public final class ChatRelay {
                 case TYPE_APP:
                     handleApp(in, originDisplay);
                     break;
+                case TYPE_BROADCAST:
+                    handleBroadcast(in, originDisplay);
+                    break;
                 default:
                     break;
             }
@@ -323,6 +374,17 @@ public final class ChatRelay {
         // 队伍颜色（1.1.0）：不传的话手机端那条消息的名字会从队伍色掉回白色，
         // 和本服聊天的样子对不上 —— 跨服消息最容易看出这个不一致
         final String teamColor = t3;
+        // 1.4.2 追加：世界标识、维度、电压。旧发送端没有这三段，读不到就留空。
+        String w0 = "", w1 = "", w2 = "";
+        try {
+            w0 = in.readUTF();
+            w1 = in.readUTF();
+            w2 = in.readUTF();
+        } catch (java.io.EOFException ignored) {
+        }
+        final String worldId = w0;
+        final String worldDim = w1;
+        final String voltage = w2;
 
         // 控制台留一条带来源的记录：sendChatMsg 那条只有渲染后的文本，
         // 服主查阅日志时不易确认消息来自哪台服务器
@@ -338,12 +400,19 @@ public final class ChatRelay {
                 ChatFormat.Ctx ctx = new ChatFormat.Ctx();
                 ctx.player = sender;
                 ctx.world = world;
+                // 世界标识与维度：悬停里「维度标识」之前一直是空的，就是因为没传这两个字段
+                ctx.worldId = worldId;
+                ctx.worldDim = worldDim;
+                ctx.voltage = voltage;
                 ctx.server = originDisplay;
                 ctx.message = message;
                 ctx.keepClick = Config.relayKeepClick;
                 ctx.team = team;
                 ctx.teamDesc = teamDesc;
                 ctx.teamRank = teamRank;
+                // 队伍颜色必须一起还原，否则跨服消息里的名字会掉回默认青色，
+                // 与本服同一个人在聊天里的颜色对不上 —— 一眼就能看出「这条是从别的服来的」。
+                ctx.teamColor = teamColor;
                 IChatComponent line = ChatFormat.render(ctx, rule(ruleName));
                 // 手机端据此把消息归到玩家气泡，并标注来自哪台服务器
                 MobileBridge.push(line, sender, world, message, originDisplay, true, MobileBridge.KIND_GAME,
@@ -413,6 +482,58 @@ public final class ChatRelay {
         body.getChatStyle().setColor(EnumChatFormatting.WHITE);
         head.appendSibling(body);
         return head;
+    }
+
+    /**
+     * 接收其它子服转发过来的系统播报。
+     *
+     * <p>渲染成「深灰来源服前缀 + 灰色正文」：整条灰化是为了让玩家一眼分清
+     * 这是别服发生的事，与本服播报区分开。正文里的颜色码一律清掉 ——
+     * 保留发送端的配色会让远端消息看起来像本服的，反而更难分辨。
+     */
+    private static void handleBroadcast(DataInputStream in, String originDisplay) throws Exception {
+        final String text = in.readUTF();
+        if (Config.relayLog) {
+            GTNHChat.LOG.info("[跨服播报] " + originDisplay + " → " + Config.serverDisplay + ": " + text);
+        }
+        MainThread.submit(new Runnable() {
+
+            @Override
+            public void run() {
+                MinecraftServer.getServer().getConfigurationManager().sendChatMsg(renderBroadcast(originDisplay, text));
+            }
+        });
+    }
+
+    /**
+     * 远端播报的显示样式：{@code §8[来源服] §7正文}。
+     *
+     * <p>来源服用深灰、正文用浅灰，两者都不带发送端的任何颜色码，
+     * 因此不管原播报是金色警告还是红色警报，到了别服都统一成灰的。
+     */
+    private static IChatComponent renderBroadcast(String originDisplay, String text) {
+        ChatComponentText head = new ChatComponentText("[" + originDisplay + "] ");
+        head.getChatStyle().setColor(EnumChatFormatting.DARK_GRAY);
+
+        ChatComponentText body = new ChatComponentText(stripColors(text));
+        body.getChatStyle().setColor(EnumChatFormatting.GRAY);
+        head.appendSibling(body);
+        return head;
+    }
+
+    /** 去掉 {@code §x} 颜色码，只留可见文本。 */
+    private static String stripColors(String s) {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\u00a7' && i + 1 < s.length()) {
+                i++;
+                continue;
+            }
+            sb.append(c);
+        }
+        return sb.toString();
     }
 
     private static void handleNei(DataInputStream in, String originDisplay) throws Exception {

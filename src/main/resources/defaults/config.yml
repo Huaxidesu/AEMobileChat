@@ -67,6 +67,19 @@ achievements:
   #   {player} 玩家名   {achievement} 成就名
   layout: '&e{player} &7达成了成就 &b{achievement}'
 
+# 系统播报的跨服同步。
+# BanItem 没收、HorizonAdminMonitor 管理播报、NeverLag 高频红石、EZNuclear 核爆、
+# 控制台与 RCON 的 say、玩家进出子服，全部走这一条通道。
+# 接收端统一渲染成「灰色 + [来源服] 前缀」，与本服播报区分开。
+broadcast:
+  enabled: true
+  # 单条播报的最大字符数，超出截断。播报里可能带坐标与物品名，留足余量。
+  max-length: 256
+  # 玩家升入新电压档时的全服播报（按任务书主线里程碑判定）
+  voltage-announce: true
+  #   {player} 玩家名   {voltage} 电压（带 GT 的原生颜色，如黄色 HV）
+  voltage-layout: '&e{player} &7已进入 &f{voltage} &7阶段'
+
 # NEI 物品分享的跨服转发。各服都要装 NEI，否则自动跳过。
 nei:
   enabled: true
