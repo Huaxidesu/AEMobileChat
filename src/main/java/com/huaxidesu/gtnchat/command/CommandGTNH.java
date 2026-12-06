@@ -276,7 +276,7 @@ public class CommandGTNH implements ICommand {
 
     private void test(ICommandSender sender, String[] args) {
         if (args.length < 2) {
-            reply(sender, "/gtchat test chat <内容> | json <内容> | relayjson <内容> | bench [次数] | achievement <成就ID> | relay <内容> | nei | neiguard [字节数] [live] | item [物品名] | voltage [玩家名]");
+            reply(sender, "/gtchat test chat <内容> | json <内容> | relayjson <内容> | bench [次数] | achievement <成就ID> | relay <内容> | nei | neiguard [字节数] [live] | item [物品名] | voltage [玩家名] | broadcast <正文>");
             return;
         }
         String kind = args[1].toLowerCase();
@@ -409,6 +409,19 @@ public class CommandGTNH implements ICommand {
         }
         if ("voltage".equals(kind)) {
             voltage(sender, args.length > 2 ? join(args, 2) : null);
+            return;
+        }
+        if ("broadcast".equals(kind)) {
+            String text = join(args, 2);
+            if (text.isEmpty()) {
+                reply(sender, "用法：/gtchat test broadcast <播报正文>");
+                reply(sender, "当前前缀表 " + Config.broadcastLocalPrefixes.size() + " 条："
+                    + String.join(" ", Config.broadcastLocalPrefixes));
+                return;
+            }
+            boolean local = ChatRelay.isLocalOnlyBroadcast(text);
+            reply(sender, "判定: " + (local ? "只在本服显示（不跨服）" : "会跨服"));
+            reply(sender, "前缀表: " + Config.broadcastLocalPrefixes.size() + " 条");
             return;
         }
         reply(sender, "未知的测试类型: " + kind);
@@ -693,7 +706,7 @@ public class CommandGTNH implements ICommand {
             return out;
         }
         if (args.length == 2 && "test".equalsIgnoreCase(args[0])) {
-            return Arrays.asList("chat", "json", "bench", "achievement", "relay", "relayjson", "nei", "neiguard", "item", "voltage", "team", "app");
+            return Arrays.asList("chat", "json", "bench", "achievement", "relay", "relayjson", "nei", "neiguard", "item", "voltage", "broadcast", "team", "app");
         }
         if (args.length == 2 && "world".equalsIgnoreCase(args[0])) {
             return Arrays.asList("list", "set", "remove", "here");

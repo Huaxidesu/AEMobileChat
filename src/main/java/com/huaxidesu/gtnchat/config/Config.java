@@ -72,10 +72,32 @@ public final class Config {
     /** 跨服消息是否额外写一条带来源的日志（便于在控制台检索日志） */
     public static boolean relayLog = true;
 
+    /**
+     * 「只在本服显示」的出厂前缀表。
+     *
+     * <p>与 {@code RELAY_GRAY_REMOTE_DEFAULT} 同一个道理：缺省值必须写成独立常量，
+     * 不能取字段当前值 —— 否则「先改配置、再删掉配置项」会一直停在改过的值上。
+     */
+    public static final List<String> BROADCAST_LOCAL_PREFIXES_DEFAULT =
+        java.util.Collections.unmodifiableList(java.util.Arrays.asList(
+            "【自动保存】", "【自动重启】", "【计划重启】", "【手动关服】", "【手动重启】"));
+
     /** 系统播报跨服同步总开关（BanItem / 管理播报 / 高频红石 / 核爆 / say 等） */
     public static boolean broadcastEnabled = true;
     /** 单条跨服播报的最大字符数，超出截断：播报里可能有坐标与物品名，留足但不放任 */
     public static int broadcastMaxLength = 256;
+    /**
+     * 以这些前缀开头的播报只在本服显示，不跨服。
+     *
+     * <p><b>为什么需要</b>：MCDR 的自动保存与重启是<b>每台子服各自按自己排期执行</b>的，
+     * 两台服同时开着就会各播一遍，再互相转发一遍 —— 玩家在两服看到的都是双份，表现为刷屏。
+     * 这类事件与「别的服发生了什么」无关，玩家没有跨服知道它的必要。
+     *
+     * <p>前缀取自 MCDR 插件 {@code AutoSaveRestart} 的默认文案。生产若改过文案，
+     * 需要把新前缀加进 {@code broadcast.local-prefixes}。
+     */
+    public static List<String> broadcastLocalPrefixes = new ArrayList<String>(BROADCAST_LOCAL_PREFIXES_DEFAULT);
+
     /** 玩家升入新电压档时的全服播报 */
     public static boolean voltageAnnounce = true;
     /** 电压播报的文案，{@code {player}} 与 {@code {voltage}} 会被替换 */
@@ -178,6 +200,7 @@ public final class Config {
             broadcastEnabled = bool(bc.get("enabled"), broadcastEnabled);
             broadcastMaxLength = num(bc.get("max-length"), broadcastMaxLength);
             if (broadcastMaxLength < 32) broadcastMaxLength = 32;
+            broadcastLocalPrefixes = parsePrefixes(bc.get("local-prefixes"));
             voltageAnnounce = bool(bc.get("voltage-announce"), voltageAnnounce);
             voltageLayout = str(bc.get("voltage-layout"), voltageLayout);
 
@@ -201,6 +224,36 @@ public final class Config {
             lastError = e.toString();
             GTNHChat.LOG.warn("配置加载失败，沿用上一次的值", e);
         }
+    }
+
+    /**
+     * {@code broadcast.local-prefixes}：把配置里的列表读成前缀表。
+     *
+     * <p>三种输入的语义必须区分开，否则「关掉过滤」这件事做不到：
+     * <ul>
+     *   <li><b>没写这个键</b>（{@code null}）→ 用出厂五条；</li>
+     *   <li><b>空列表</b> → 一个前缀也没有，等于<b>不过滤</b>，恢复旧的全量跨服；</li>
+     *   <li><b>有内容</b> → 按写的一字不差地用。</li>
+     * </ul>
+     * 列表里空串会被丢掉：`  - ''` 这种写法留下一个空前缀，会让**任何**播报都命中。
+     *
+     * <p>这里刻意不做大小写或全角半角归一化：前缀是给人对照日志手工抄的，
+     * 归一化会让「看着一样但匹配不上」的配置更难排查。
+     */
+    private static List<String> parsePrefixes(Object raw) {
+        if (raw == null) return new ArrayList<String>(BROADCAST_LOCAL_PREFIXES_DEFAULT);
+        if (!(raw instanceof List)) {
+            GTNHChat.LOG.warn("broadcast.local-prefixes 不是列表，已使用出厂前缀表");
+            return new ArrayList<String>(BROADCAST_LOCAL_PREFIXES_DEFAULT);
+        }
+        List<String> out = new ArrayList<String>();
+        for (Object o : (List<?>) raw) {
+            if (o == null) continue;
+            String s = String.valueOf(o).trim();
+            if (s.isEmpty()) continue;
+            out.add(s);
+        }
+        return out;
     }
 
     private static void parseRules(Map<String, Object> section) {

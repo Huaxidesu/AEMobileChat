@@ -22,6 +22,7 @@ import com.huaxidesu.gtnchat.GTNHChat;
 import com.huaxidesu.gtnchat.bridge.MobileBridge;
 import com.huaxidesu.gtnchat.chat.ChatFormat;
 import com.huaxidesu.gtnchat.chat.ChatHeads;
+import com.huaxidesu.gtnchat.chat.McText;
 import com.huaxidesu.gtnchat.chat.TeamInfo;
 import com.huaxidesu.gtnchat.chat.VoltageInfo;
 import com.huaxidesu.gtnchat.chat.WorldNames;
@@ -129,6 +130,12 @@ public final class ChatRelay {
         if (!Config.relayEnabled || !Config.broadcastEnabled) return;
         String body = ChatFormat.sanitize(text);
         if (body.isEmpty()) return;
+        // MCDR 的保存/重启播报每台子服各自播一遍，跨服会变成双份刷屏。
+        // 这类事件与别服无关，判定为「本机事件」时不转发（本服仍由调用方自己显示）。
+        if (isLocalOnlyBroadcast(body)) {
+            if (Config.debug) GTNHChat.LOG.info("跨服播报按前缀跳过（本机事件）: " + body);
+            return;
+        }
         if (body.length() > Config.broadcastMaxLength) {
             body = body.substring(0, Config.broadcastMaxLength);
         }
@@ -140,6 +147,26 @@ public final class ChatRelay {
         } catch (Throwable t) {
             GTNHChat.LOG.warn("跨服播报发送失败", t);
         }
+    }
+
+    /**
+     * 这条播报是否属于「只在本服显示」。
+     *
+     * <p>匹配前先用 {@link McText#plain} 去掉颜色码：MCDR 会在文案前拼 {@code §6} / {@code §e}
+     * 之类的码（{@code plugin.py} 的 {@code _deliver}），不剥掉就永远匹配不上前缀。
+     *
+     * <p>只按 {@code startsWith} 判前缀，不做包含匹配 —— 播报正文里可能引用这些词，
+     * 用包含判断会把正常播报吞掉。前缀表为空表示不过滤。
+     */
+    public static boolean isLocalOnlyBroadcast(String text) {
+        if (text == null || text.isEmpty()) return false;
+        java.util.List<String> prefixes = Config.broadcastLocalPrefixes;
+        if (prefixes == null || prefixes.isEmpty()) return false;
+        String plain = McText.plain(text).trim();
+        for (String prefix : prefixes) {
+            if (!prefix.isEmpty() && plain.startsWith(prefix)) return true;
+        }
+        return false;
     }
 
     /** 把一条玩家聊天发给其它服务器。必须在主线程调用。 */
