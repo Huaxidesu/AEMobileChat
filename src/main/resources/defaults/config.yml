@@ -34,9 +34,12 @@ chat:
     default:
       layout: '{server}{world}{team}{player}&f: {message}'
 
-# 世界显示名不在这里配：它存在主世界文件夹的 dsmnhchat-worlds.yml 里，随存档走，
-# 在游戏里用 /gtchat world set <维度> <名字> 维护（旧版本这里的 world-names 会在首次启动时
-# 自动搬过去，之后以那份文件为准）。
+# 世界名不再写在这里，而是存在主世界文件夹（server.properties 的 level-name）下，
+# 随存档走，换服务端目录不用重配：
+#   <主世界文件夹>/dsmnhchat-worlds.yml   通用世界名，按维度 ID
+#   <主世界文件夹>/dsmnhchat-homes.yml    家园世界名，按家园编号
+# 用 /gtchat world set <维度> <名字> 与 /gtchat home <编号> <名字> 维护。
+# 旧版本写在本节的 world-names 会在首次启动时自动搬进 dsmnhchat-worlds.yml，之后本节不再生效。
 
 relay:
   enabled: true
@@ -46,6 +49,7 @@ relay:
   #   horizon  只走节点平面 chat.relay；节点不可用时公屏不对外投递，本地格式化照常
   #   forward  只走 BungeeCord Forward 子通道
   # 节点平面复用同服 HorizonModServer 的节点连接，本模组不自行建立鉴权连接。
+  # 系统播报（broadcast 节）固定走 BungeeCord 通道，不受本项影响。
   sink: auto
   # 跨服消息走 BungeeCord 的 Forward 子通道，代理端不需要装任何东西。
   channel: dsmnhchat
@@ -61,6 +65,12 @@ relay:
   # 转发过来的消息是否保留点击动作。
   # 默认关闭：点击命令在别的服务器上执行通常没有意义。
   keep-click: false
+  # 别的子服转发过来的玩家聊天是否整条灰化。
+  # 只影响接收端：本服的聊天照常上色，本服发出的消息在别服也按那台服的配置走。
+  # 灰化会覆盖整行（含括号、队伍名、玩家名、正文），但保留加粗等格式与悬停、点击；
+  # 悬停里的电压仍用格雷原生配色，不跟着变灰。
+  # 系统播报不受本开关影响，它一直是灰的并带来源服前缀。
+  gray-remote: true
   # 跨服消息额外写一条带来源的日志，例如「[跨服] 生存 → 主城: <Steve> 你好」。
   # sendChatMsg 自己那条日志只有渲染后的文本，翻日志时不好确认来自哪台服。
   log: true
@@ -71,11 +81,57 @@ achievements:
   #   {player} 玩家名   {achievement} 成就名
   layout: '&e{player} &7达成了成就 &b{achievement}'
 
+# 系统播报的跨服同步。
+# BanItem 没收、HorizonAdminMonitor 管理播报、NeverLag 高频红石、EZNuclear 核爆、
+# 控制台与 RCON 的 say、玩家进出子服，全部走这一条通道。
+# 接收端统一渲染成「灰色 + [来源服] 前缀」，与本服播报区分开。
+broadcast:
+  enabled: true
+  # 单条播报的最大字符数，超出截断。播报里可能带坐标与物品名，留足余量。
+  max-length: 256
+  # 以这些前缀开头的播报只在本服显示，不跨服。
+  # MCDR 的自动保存与重启是每台子服各自按自己排期执行的：两台服同时开着就会
+  # 各播一遍、再互相转发一遍，玩家看到的是双份，表现为刷屏。
+  # 这类事件与「别的服发生了什么」无关，因此只在发生的那台服播。
+  # 前缀取自 AutoSaveRestart 插件的默认文案；生产改过文案时把新前缀加进来。
+  # 写成空列表 [] 表示不过滤（恢复旧的全量跨服）。
+  local-prefixes:
+    - '【自动保存】'
+    - '【自动重启】'
+    - '【计划重启】'
+    - '【手动关服】'
+    - '【手动重启】'
+  # 玩家升入新电压档时的全服播报（按任务书主线里程碑判定）
+  voltage-announce: true
+  #   {player} 玩家名   {voltage} 电压（带 GT 的原生颜色，如黄色 HV）
+  voltage-layout: '&e{player} &7已进入 &f{voltage} &7阶段'
+
 # NEI 物品分享的跨服转发。各服都要装 NEI，否则自动跳过。
 nei:
   enabled: true
   #   {player} 玩家名   {item} 物品（带悬停提示，点击可加入 NEI 书签）
   layout: '&e{player} &7分享了 {item}'
+  # 单个物品 NBT 的字节上限（未压缩）。超过则在 NEI 广播之前拒绝分享，
+  # 只给分享者一条私聊提示，全服不掉线。
+  # 1.7.10 单包长度前缀（writeShort）的硬上限是 32767，实际可用值受客户端与服务端
+  # 两侧编码影响，这里只接受 0 或 1024~16384；超出范围按最近的边界值处理。
+  # 设为 0 关闭守卫（不推荐）：过大的分享会让所有在线客户端在编码时断开连接。
+  max-share-bytes: 8192
+
+# 管理员传送（op 等级 2）。
+#   /gtchat tpx <维度>         把自己传到该维度出生点
+#   /gtchat tpx <玩家> <维度>  把指定玩家传到该维度出生点
+# 只接受 tpx 这个显式子命令：不带前缀的写法会与「玩家名」撞车。
+# 维度可以写数字 ID（1）、dimN（dim1 / DIM1）、world（主世界），
+# 或者名字：内置中文名（末地、下界、外域…）、/gtchat world 起的名字、家园名。
+# 名字忽略颜色码与大小写。
+teleport:
+  # 允许传送到尚未加载的维度（会自动把它加载进来）。
+  # 关掉后只允许已加载的维度，未加载的直接拒绝，不会拉起新世界。
+  load-dimension: true
+  # 出生点被方块占住时向上找空位的最大格数；0 表示不检查，落到原坐标。
+  # 上限 64，超出按 64 处理 —— 在主线程长循环会拖慢整个服务端。
+  spawn-search: 16
 
 # 调试输出。正常运行时保持 false。
 debug: false

@@ -5,14 +5,20 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import com.dsmnh.mobile.chat.chat.WorldNameTable;
+import com.dsmnh.mobile.chat.chat.DimResolver;
+import com.dsmnh.mobile.chat.chat.WorldNames;
 import com.dsmnh.mobile.chat.config.ChannelMigration;
+import com.dsmnh.mobile.chat.config.Config;
 import com.dsmnh.mobile.chat.relay.HorizonNodeChatSink;
 import com.dsmnh.mobile.chat.relay.RelayMessage;
 
 /**
- * 聊天域 mock 层往返联调：游戏内公聊 → chat.relay → 后端分发 → 另一子服游戏内显示。
- * 假 NodePlane 替换真实节点连接，复用生产 HorizonNodeChatSink.deliver 路径；不启动真实服务器。
+ * 聊天域 mock 层往返联调：游戏内公聊 → chat.relay → 后端分发 → 另一子服游戏内显示，
+ * 以及世界名文件与维度名解析。
+ *
+ * <p>假 NodePlane 替换真实节点连接，复用生产 HorizonNodeChatSink.deliver 路径；不启动真实服务器。
+ * 世界名与维度解析直接调生产类（{@link WorldNames}、{@link DimResolver}），Minecraft 侧类型由
+ * {@code mock/src/net/minecraft} 下的签名桩提供，桩只保证可编译，不代表真实行为。
  */
 public final class MockRoundTrip {
 
@@ -22,6 +28,22 @@ public final class MockRoundTrip {
     public static void main(String[] args) {
         System.out.println("== HorizonChat 聊天域 mock 层往返联调 ==");
 
+        relayChecks();
+        channelMigrationChecks();
+        worldNameChecks();
+        dimResolverChecks();
+
+        System.out.println("== 断言 " + checks + " 项，失败 " + failures + " 项 ==");
+        if (failures > 0) {
+            System.out.println("结论：mock 联调未通过");
+            System.exit(1);
+        }
+        System.out.println("结论：mock 联调通过，往返链路可验证");
+    }
+
+    // ------------------------------------------------------------ chat.relay 载荷
+
+    private static void relayChecks() {
         FakeBackend backend = new FakeBackend();
         FakeSubserver origin = new FakeSubserver("子服 A");
         FakeSubserver other = new FakeSubserver("子服 B");
@@ -124,8 +146,11 @@ public final class MockRoundTrip {
         // 反射类存在性检查：mock 类路径下无 HorizonModServer，应触发回退判定
         check("未安装 HorizonModServer 时类存在性检查为假", !HorizonNodeChatSink.present());
         check("未安装时 detect() 返回 null（触发 Forward 回退）", HorizonNodeChatSink.detect() == null);
+    }
 
-        // 旧通道名自动迁移：只替换 relay.channel 的旧值，其余内容不动
+    // ------------------------------------------------------------ 旧通道名迁移
+
+    private static void channelMigrationChecks() {
         String legacyCfg = "relay:\n  enabled: true\n  channel: gtnchat\n  protocol: 1\n";
         check("gtnchat 迁移为 dsmnhchat", ChannelMigration.migrate(legacyCfg).contains("channel: dsmnhchat"));
         check("迁移保留其余配置行", ChannelMigration.migrate(legacyCfg).contains("  protocol: 1"));
@@ -134,70 +159,122 @@ public final class MockRoundTrip {
         check("已是新值时不重复替换",
             "  channel: dsmnhchat\n".equals(ChannelMigration.migrate("  channel: dsmnhchat\n")));
         check("旧值识别忽略大小写", ChannelMigration.isLegacy("GTNChat"));
+    }
 
-        // ---------------------------------------------------------- 世界名文件
-        // 名字不再读 Multiverse 的 worlds.yml，改存主世界文件夹里的 dsmnhchat-worlds.yml
-        java.io.File dir = new java.io.File(System.getProperty("java.io.tmpdir"),
-            "dsmnhchat-worlds-" + System.nanoTime());
-        dir.mkdirs();
-        java.io.File worldFile = new java.io.File(dir, WorldNameTable.FILE_NAME);
-        WorldNameTable.bind(worldFile);
+    // ------------------------------------------------------------ 世界名文件
 
-        check("未命名时走内置维度表", "主世界".equals(WorldNameTable.display("world", 0, "Overworld")));
-        check("未命名时下界仍为内置名", "下界".equals(WorldNameTable.display("DIM-1", -1, "Hell")));
-        check("未命名家园世界显示编号", "家园 #180".equals(WorldNameTable.display("PERSONAL_DIM_180", 180, "Personal")));
-        check("未知名维度回退 provider", "Twilight".equals(WorldNameTable.display("DIM7x", 7 + 1000, "Twilight")));
-        check("世界文件夹为空时回退 DIM+编号", "DIM999".equals(WorldNameTable.display("", 999, "")));
+    private static void worldNameChecks() {
+        Config.worldNames.clear();
+        java.io.File dir = tempDir("worlds");
 
-        check("命名写入成功", WorldNameTable.setName(0, "主城"));
-        check("命名后优先于内置维度表", "主城".equals(WorldNameTable.display("world", 0, "Overworld")));
-        check("命名后写入文件", worldFile.isFile());
-        WorldNameTable.reload();
-        check("重新读文件后名字仍在", "主城".equals(WorldNameTable.nameOf(0)));
-        check("文件里的条目数正确", WorldNameTable.count() == 1);
+        WorldNames.init(dir);
+        check("启动后世界名表为空", WorldNames.worldCount() == 0);
+        check("启动后家园名表为空", WorldNames.homeCount() == 0);
+        check("世界名文件名为 dsmnhchat-worlds.yml", WorldNames.worldsFile().endsWith("dsmnhchat-worlds.yml"));
+        check("家园名文件名为 dsmnhchat-homes.yml", WorldNames.homesFile().endsWith("dsmnhchat-homes.yml"));
+        check("启动时创建空的世界名文件", new java.io.File(dir, WorldNames.FILE_NAME).isFile());
 
-        check("家园世界可被命名覆盖",
-            WorldNameTable.setName(180, "华溪岛") && "华溪岛".equals(WorldNameTable.display("PERSONAL_DIM_180", 180, "P")));
-        check("名字里的颜色码被去掉", "华溪岛".equals(WorldNameTable.nameOf(180)));
-        check("名字首尾空白被压掉", WorldNameTable.setName(7, "  暮色  ") && "暮色".equals(WorldNameTable.nameOf(7)));
+        check("未命名时走内置维度表", "主世界".equals(WorldNames.display("world", 0, "Overworld")));
+        check("未命名时下界仍为内置名", "下界".equals(WorldNames.display("DIM-1", -1, "Hell")));
+        check("未命名家园显示编号", "家园 #180".equals(WorldNames.display("PERSONAL_DIM_180", 180, "Personal")));
+        check("内置表未覆盖时回退 provider", "Twilight".equals(WorldNames.display("DIM7x", 1007, "Twilight")));
+        check("世界文件夹为空时回退 DIM+编号", "DIM999".equals(WorldNames.display("", 999, "")));
+
+        check("命名写入成功", WorldNames.setWorld(0, "主城"));
+        check("命名后优先于内置维度表", "主城".equals(WorldNames.display("world", 0, "Overworld")));
+
+        // 重新绑定并读盘，确认名字真的落在文件里而不是只在内存
+        WorldNames.init(dir);
+        check("重新读盘后命名的世界仍在", "主城".equals(WorldNames.worldNameOf(0)));
+        check("文件里的条目数正确", WorldNames.worldCount() == 1);
+
+        check("颜色码保留在名字里", WorldNames.setWorld(7, "&a暮色") && "&a暮色".equals(WorldNames.worldNameOf(7)));
+        check("颜色码名字按色渲染进显示名", "&a暮色".equals(WorldNames.display("DIM7", 7, "Twilight")));
+        check("名字首尾空白被压掉", WorldNames.setWorld(4, "  暮色  ") && "暮色".equals(WorldNames.worldNameOf(4)));
         StringBuilder longName = new StringBuilder();
         for (int i = 0; i < 40; i++) longName.append('名');
-        WorldNameTable.setName(2, longName.toString());
-        check("名字超长截断到 32", WorldNameTable.nameOf(2).length() == 32);
-        check("空名字被拒绝", !WorldNameTable.setName(3, "   "));
+        WorldNames.setWorld(2, longName.toString());
+        check("名字超长按可见长度截断到 32", WorldNames.worldNameOf(2).length() == 32);
+        check("空名字被拒绝", !WorldNames.setWorld(3, "   "));
 
-        check("删除命名后回落到内置维度表",
-            WorldNameTable.removeName(0) && "主世界".equals(WorldNameTable.display("world", 0, "Overworld")));
-        check("删除不存在的命名返回失败", !WorldNameTable.removeName(424242));
-        check("维度写法接受 # 前缀", WorldNameTable.toDim("#180") != null && WorldNameTable.toDim("#180").intValue() == 180);
-        check("维度写法拒绝非整数", WorldNameTable.toDim("abc") == null);
+        check("删除命名后回落内置维度表",
+            WorldNames.removeWorld(0) && "主世界".equals(WorldNames.display("world", 0, "Overworld")));
+        check("删除不存在的命名返回失败", !WorldNames.removeWorld(424242));
 
-        // 手工编辑的文件也要能读：键带引号、条目顺序无关
-        java.io.File handWritten = new java.io.File(dir, "hand.yml");
-        writeText(handWritten, "# 手工写的\nworlds:\n  '70': 暮色森林\n  '-1': 地狱\n");
-        WorldNameTable.bind(handWritten);
-        WorldNameTable.reload();
-        check("手工编辑的文件可读", WorldNameTable.count() == 2);
-        check("手工条目生效", "地狱".equals(WorldNameTable.display("DIM-1", -1, "Hell")));
+        check("维度写法接受整数", WorldNames.toDim("180") != null && WorldNames.toDim("180").intValue() == 180);
+        check("维度写法接受 # 前缀", WorldNames.toDim("#180") != null && WorldNames.toDim("#180").intValue() == 180);
+        check("维度写法拒绝非整数", WorldNames.toDim("abc") == null);
 
-        // 旧配置 world-names 一次性迁移：文件已存在时不再覆盖
-        Map<Integer, String> legacy = new LinkedHashMap<Integer, String>();
-        legacy.put(180, "华溪岛");
-        legacy.put(0, "主世界");
-        check("文件已存在时不迁移", WorldNameTable.importLegacy(legacy) == 0);
-        java.io.File migrateTo = new java.io.File(dir, "migrate.yml");
-        WorldNameTable.bind(migrateTo);
-        check("文件不存在时迁移旧配置", WorldNameTable.importLegacy(legacy) == 2);
-        check("迁移结果可读", "华溪岛".equals(WorldNameTable.display("PERSONAL_DIM_180", 180, "P")));
+        // 家园名单独一个文件，并且优先于同号的世界名
+        check("家园命名写入家园文件",
+            WorldNames.setHome(180, "华溪岛") && WorldNames.homeNameOf(180).equals("华溪岛")
+                && new java.io.File(dir, WorldNames.HOME_FILE_NAME).isFile());
+        WorldNames.setWorld(180, "同号世界名");
+        check("家园名优先于同号的世界名",
+            "华溪岛".equals(WorldNames.display("PERSONAL_DIM_180", 180, "Personal")));
 
-        deleteTree(dir);
+        // 手工编辑的文件也要能读：键带引号、条目顺序无关、覆盖内置表
+        java.io.File manualDir = tempDir("manual");
+        writeText(new java.io.File(manualDir, WorldNames.FILE_NAME),
+            "# 手工写的\nworlds:\n  '70': 暮色森林\n  '-1': 地狱\n");
+        WorldNames.init(manualDir);
+        check("手工编辑的文件可读", WorldNames.worldCount() == 2);
+        check("手工条目生效并优先于内置表", "地狱".equals(WorldNames.display("DIM-1", -1, "Hell")));
 
-        System.out.println("== 断言 " + checks + " 项，失败 " + failures + " 项 ==");
-        if (failures > 0) {
-            System.out.println("结论：mock 联调未通过");
-            System.exit(1);
-        }
-        System.out.println("结论：mock 联调通过，往返链路可验证");
+        // 旧配置 world-names 一次性迁移：只在文件不存在时执行
+        Config.worldNames.clear();
+        Config.worldNames.put(180, "华溪岛");
+        Config.worldNames.put(0, "主世界");
+        WorldNames.init(manualDir);
+        check("文件已存在时不迁移", WorldNames.worldCount() == 2);
+        java.io.File migrateDir = tempDir("migrate");
+        WorldNames.init(migrateDir);
+        check("文件不存在时迁移旧配置", WorldNames.worldCount() == 2);
+        check("迁移后文件已创建", new java.io.File(migrateDir, WorldNames.FILE_NAME).isFile());
+        check("迁移结果可读", "华溪岛".equals(WorldNames.display("PERSONAL_DIM_180", 180, "P")));
+        WorldNames.init(migrateDir);
+        check("再次启动不重复累加", WorldNames.worldCount() == 2);
+    }
+
+    // ------------------------------------------------------------ 维度名解析
+
+    private static void dimResolverChecks() {
+        Config.worldNames.clear();
+        java.io.File dir = tempDir("dims");
+        WorldNames.init(dir);
+        WorldNames.setWorld(0, "主城");
+        WorldNames.setHome(931, "华溪岛");
+
+        check("数字 ID 可解析", dimOk("1", 1));
+        check("DIM 前缀可解析", dimOk("DIM1", 1));
+        check("dim-1 负号可解析", dimOk("dim-1", -1));
+        check("world 解析为主世界", dimOk("world", 0));
+        check("内置中文名可解析", dimOk("末地", 1));
+        check("带颜色码的名字也能解析", dimOk("&c末地", 1));
+        check("服主命名的世界可解析", dimOk("主城", 0));
+        check("家园名可解析", dimOk("华溪岛", 931));
+        check("未知名字报错", !DimResolver.resolve("abc").ok());
+        check("空输入报错", !DimResolver.resolve("").ok());
+        check("解析结果带命中方式", "id".equals(DimResolver.resolve("1").matchedBy));
+
+        List<String> candidates = DimResolver.candidates();
+        check("Tab 候选含内置维度名", candidates.contains("末地"));
+        check("Tab 候选含服主命名的世界", candidates.contains("主城"));
+        check("Tab 候选不重复", candidates.size() == new java.util.LinkedHashSet<String>(candidates).size());
+    }
+
+    private static boolean dimOk(String input, int expected) {
+        DimResolver.Result r = DimResolver.resolve(input);
+        return r.ok() && r.dim == expected;
+    }
+
+    // ------------------------------------------------------------ 工具
+
+    private static java.io.File tempDir(String prefix) {
+        java.io.File dir = new java.io.File(System.getProperty("java.io.tmpdir"),
+            "dsmnhchat-" + prefix + "-" + System.nanoTime());
+        dir.mkdirs();
+        return dir;
     }
 
     private static void writeText(java.io.File f, String text) {
@@ -211,14 +288,6 @@ public final class MockRoundTrip {
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
-    }
-
-    private static void deleteTree(java.io.File f) {
-        java.io.File[] children = f.listFiles();
-        if (children != null) {
-            for (java.io.File c : children) deleteTree(c);
-        }
-        f.delete();
     }
 
     private static void check(String name, boolean ok) {

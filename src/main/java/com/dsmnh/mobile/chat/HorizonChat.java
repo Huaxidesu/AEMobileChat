@@ -13,6 +13,7 @@ import com.dsmnh.mobile.chat.bridge.MobileBridge;
 import com.dsmnh.mobile.chat.chat.ChatFormat;
 import com.dsmnh.mobile.chat.chat.ChatHeads;
 import com.dsmnh.mobile.chat.chat.TeamInfo;
+import com.dsmnh.mobile.chat.chat.VoltageInfo;
 import com.dsmnh.mobile.chat.chat.WorldNames;
 import com.dsmnh.mobile.chat.client.ClientSetup;
 import com.dsmnh.mobile.chat.command.CommandGTNH;
@@ -27,6 +28,7 @@ import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.Mod;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 import cpw.mods.fml.common.event.FMLServerStartingEvent;
+import cpw.mods.fml.common.event.FMLServerStoppingEvent;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.PlayerEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
@@ -67,35 +69,43 @@ public class HorizonChat {
 
     @Mod.EventHandler
     public void serverStarting(FMLServerStartingEvent event) {
+        // 服务端启动事件本身在主线程上执行，这里留一份线程引用供 MainThread.isMain() 判断
+        MainThread.bindServerThread();
         event.registerServerCommand(new CommandGTNH());
-        // 世界名文件放在主世界文件夹里，随存档走；启动时定位一次
-        WorldNames.init(worldDirectory(event.getServer()));
+        // 世界名文件放在主世界文件夹里（随存档走），启动时定位一次
+        try {
+            WorldNames.init(worldDirectory(event.getServer()));
+        } catch (Throwable t) {
+            WorldNames.init(null);
+        }
+    }
+
+    @Mod.EventHandler
+    public void serverStopping(FMLServerStoppingEvent event) {
+        MainThread.clear();
     }
 
     /**
      * 主世界文件夹：{@code server.properties} 的 {@code level-name} 目录。
      *
-     * <p>先用 {@code getFile(level-name)} 拼；拿不到时退回主世界存档目录。
-     * 两个都失败说明启动环境异常，世界名退回内置维度表，不影响聊天。
+     * <p>{@code getFile(level-name)} 返回的路径带 {@code ./}，命令回显与日志里会多出一层，
+     * 因此再规范化一次；取不到时退回主世界存档目录。
      */
     private static File worldDirectory(MinecraftServer server) {
-        File dir = null;
+        if (server == null) return null;
         try {
             String name = server.getFolderName();
-            if (name != null && !name.isEmpty()) dir = server.getFile(name);
+            if (name != null && !name.isEmpty()) {
+                File dir = server.getFile(name);
+                if (dir != null) return dir.getCanonicalFile();
+            }
         } catch (Throwable ignored) {}
-        if (dir == null) {
-            try {
-                dir = server.worldServers[0].getSaveHandler().getWorldDirectory();
-            } catch (Throwable ignored) {}
-        }
-        // getFile(level-name) 返回带 "./" 的路径，命令回显与日志里会多出 ".world" 这一层
-        if (dir != null) {
-            try {
-                return dir.getCanonicalFile();
-            } catch (Throwable ignored) {}
-        }
-        return dir;
+        try {
+            if (server.worldServers != null && server.worldServers.length > 0 && server.worldServers[0] != null) {
+                return server.worldServers[0].getSaveHandler().getWorldDirectory();
+            }
+        } catch (Throwable ignored) {}
+        return null;
     }
 
     // ------------------------------------------------------------ 事件
@@ -116,6 +126,9 @@ public class HorizonChat {
                 ChatFormat.Ctx ctx = new ChatFormat.Ctx();
                 ctx.player = player.getCommandSenderName();
                 ctx.world = ChatFormat.worldName(player);
+                // 悬停里显示原始标识，玩家报「我在哪个世界」时能对上文件夹名
+                ctx.worldId = WorldNames.ofId(player);
+                ctx.worldDim = String.valueOf(player.worldObj.provider.dimensionId);
                 ctx.server = Config.serverDisplay;
                 ctx.message = message;
                 ctx.keepClick = true;
@@ -128,6 +141,11 @@ public class HorizonChat {
                     ctx.teamRank = team.rank;
                     // 队伍名和玩家名都用 ServerUtilities 里配的队伍颜色
                     ctx.teamColor = team.color;
+                }
+                // 电压：本服聊天与跨服消息都要能显示，取缓存不查任务库
+                ctx.voltage = VoltageInfo.label(player.getUniqueID());
+                if (Config.debug) {
+                    LOG.info("悬停电压: " + player.getCommandSenderName() + " -> [" + ctx.voltage + "]");
                 }
 
                 final IChatComponent line = ChatFormat.render(ctx, rule);
@@ -163,12 +181,15 @@ public class HorizonChat {
             if (event.phase == TickEvent.Phase.END) MainThread.drain();
             // 只 stat 一次 mtime，文件没变就什么都不做
             if (event.phase == TickEvent.Phase.END) WorldNames.reloadIfChanged();
+            if (event.phase == TickEvent.Phase.END) VoltageTicker.tick();
         }
 
         @SubscribeEvent
         public void onLogin(PlayerEvent.PlayerLoggedInEvent event) {
             if (!(event.player instanceof EntityPlayerMP)) return;
             ChatRelay.sendHello((EntityPlayerMP) event.player);
+            // 进服先算一次电压但不播报，作为「升级检测」的基线
+            VoltageInfo.prime(event.player);
         }
 
         @SubscribeEvent
@@ -178,6 +199,71 @@ public class HorizonChat {
             ChatRelay.clearClientMod(event.player.getCommandSenderName());
             // 客户端能力同理：玩家退出后，头像留边的判定要随之更新
             ChatHeads.clear(event.player.getCommandSenderName());
+            VoltageInfo.clear(event.player.getUniqueID());
+        }
+    }
+
+    /**
+     * 电压档位的定时复核。
+     *
+     * <p>BetterQuesting 的任务数据库读操作无锁，只能在主线程查；而玩家上千、每 tick 全扫
+     * 会拖慢服务端。因此按轮转方式分散：每 {@link #INTERVAL_TICKS} tick 检查一个玩家，
+     * 玩家越多整体刷新周期越长，但单 tick 开销恒定。
+     *
+     * <p><b>没有「任务完成即播」这条路径</b>：本模组不订阅 BetterQuesting 的事件，
+     * 升档检测<b>只有</b>这里的轮转一处。因此从玩家做完里程碑任务到播报之间，
+     * 存在一个轮转延迟：<b>约「在线人数 × 1 秒」</b>（10 人约 10 秒，40 人约 40 秒）。
+     *
+     * <p>这段注释上一版写的是「正常升档会先由任务完成事件触发即时刷新（见
+     * {@code VoltageEvents}）」，但 {@code VoltageEvents} 这个类<b>从未存在</b>
+     * —— 那句注释描述的是没写的东西，会让人以为延迟不存在。
+     */
+    static final class VoltageTicker {
+
+        /** 每个玩家之间的间隔：20 tick = 1 秒查一个，10 人在线约 10 秒轮完一遍 */
+        private static final int INTERVAL_TICKS = 20;
+
+        private static int counter;
+        private static int cursor;
+
+        private VoltageTicker() {}
+
+        static void tick() {
+            if (!Config.voltageAnnounce && !VoltageInfo.available()) return;
+            if (++counter < INTERVAL_TICKS) return;
+            counter = 0;
+
+            MinecraftServer server = MinecraftServer.getServer();
+            if (server == null) return;
+            java.util.List<?> players = server.getConfigurationManager().playerEntityList;
+            if (players.isEmpty()) return;
+            if (cursor >= players.size()) cursor = 0;
+
+            Object o = players.get(cursor++);
+            if (!(o instanceof EntityPlayerMP)) return;
+            EntityPlayerMP player = (EntityPlayerMP) o;
+
+            int upgraded = VoltageInfo.refreshAndDetectUpgrade(player);
+            if (upgraded == -2) return;
+            if (upgraded >= 0 || upgraded == -1) announce(player, upgraded);
+        }
+
+        /** 升档播报：本服显示原样，同时跨服同步（接收端灰化）。 */
+        private static void announce(EntityPlayerMP player, int index) {
+            if (!Config.voltageAnnounce) return;
+            String label = VoltageInfo.labelOfIndex(index);
+            if (label.isEmpty()) return;
+            String text = Config.voltageLayout.replace("{player}", player.getCommandSenderName())
+                .replace("{voltage}", label);
+            final IChatComponent line = ChatFormat.renderPlain(text);
+            MainThread.submit(new Runnable() {
+
+                @Override
+                public void run() {
+                    MinecraftServer.getServer().getConfigurationManager().sendChatMsg(line);
+                    ChatRelay.forwardBroadcast(text);
+                }
+            });
         }
     }
 }

@@ -13,6 +13,7 @@ import net.minecraft.event.ClickEvent;
 import net.minecraft.event.HoverEvent;
 import net.minecraft.util.ChatComponentText;
 import net.minecraft.util.ChatStyle;
+import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.util.IChatComponent;
 
 import com.dsmnh.mobile.chat.config.Config;
@@ -102,6 +103,14 @@ public final class ChatFormat {
 
         public String player = "";
         public String world = "";
+        /**
+         * 世界的原始标识，只给悬停提示用：家园世界是存档目录名
+         * （{@code PERSONAL_DIM_180}），主世界是 {@code world}，没单独目录的维度是 {@code DIM35}。
+         * 跨服消息的发送端只传显示名，这个字段为空。
+         */
+        public String worldId = "";
+        /** 世界对应的数字（家园编号或维度 ID），只给悬停提示用；空串表示未知 */
+        public String worldDim = "";
         public String server = "";
         public String message = "";
         /** 玩家所在团队的名字；空串表示没有团队，{team} 会渲染成空 */
@@ -112,6 +121,13 @@ public final class ChatFormat {
         public String teamRank = "";
         /** 队伍颜色码字符（{@code 9} / {@code b} …），给样式里的 {@code {teamcolor}} 用 */
         public String teamColor = TeamInfo.DEFAULT_COLOR;
+        /**
+         * 玩家当前电压，已带 GT 原生颜色码（如 {@code §eHV}）。
+         *
+         * <p>渲染时统一去掉颜色码再交给样式拼 —— 电压在 TAB 与聊天里应该跟着
+         * 名字的颜色走，而不是把 GT 的黄色原样带进聊天行的配色。
+         */
+        public String voltage = "";
         /** 是否保留点击动作。跨服消息默认不保留。 */
         public boolean keepClick = true;
         /** 只有 {@code {item}} 用得到，NEI 物品链接用组件而不是纯文本。 */
@@ -181,6 +197,60 @@ public final class ChatFormat {
     /** 基准测试用：跳过布局缓存，每次都重新编译。 */
     public static IChatComponent renderUncached(Ctx ctx, String layout) {
         return renderTokens(compile(layout == null ? "" : layout).tokens, ctx);
+    }
+
+    /**
+     * 把一段带 {@code &} 颜色码的纯文本渲染成组件，不套任何规则布局。
+     *
+     * <p>给系统播报用（电压升档、跨服转发来的提示）：这类消息没有玩家、世界、队伍这些字段，
+     * 走 {@link #render(Ctx, String)} 反而要给一堆空值。颜色码解析沿用同一套实现，
+     * 保证 {@code &e} 与本服其它消息的表现一致。
+     */
+    public static IChatComponent renderPlain(String text) {
+        ChatComponentText root = new ChatComponentText("");
+        McText.append(root, text == null ? "" : text);
+        return root;
+    }
+
+    /**
+     * 把整条消息的颜色压成灰色，保留加粗、斜体等格式位与悬停、点击。
+     *
+     * <p><b>为什么需要它</b>：跨服消息在接收端用发送端的规则渲染，括号仍是金色、
+     * 名字仍是队伍色 —— 只在行首加一个灰色前缀没有用，后面的颜色码会把整行重新上色，
+     * 看起来和本服消息没有区别。灰化必须覆盖整棵组件树才成立。
+     *
+     * <p><b>只改颜色，不动其它样式</b>：{@code &l} 这类格式与「来自哪个服」无关，
+     * 抹掉会让消息丢失原有层次。悬停与点击是功能而非配色，一律保留。
+     *
+     * <p><b>不进入悬停子树</b>：悬停里的电压带 GT 原生颜色（如 {@code §eHV}），
+     * 那是物品提示口径的一部分，压成灰就和格雷的档位配色对不上了。
+     * 本方法只遍历 {@code getSiblings()} 这条正文链，悬停组件原样保留。
+     *
+     * <p><b>返回新树，不修改入参</b>：同一个组件对象随后还要交给手机端，
+     * 手机端按对象身份认领这次广播，在原地改会让手机端与游戏内的配色不一致。
+     */
+    public static IChatComponent grayOut(IChatComponent root) {
+        return grayOut(root, EnumChatFormatting.GRAY);
+    }
+
+    /** 指定灰度的重载，供「来源服深灰、正文浅灰」这类分级使用。 */
+    public static IChatComponent grayOut(IChatComponent node, EnumChatFormatting gray) {
+        if (node == null) return null;
+        IChatComponent copy = node.createCopy();
+        paint(copy, gray == null ? EnumChatFormatting.GRAY : gray);
+        return copy;
+    }
+
+    /** 递归压平正文链的颜色。{@code createCopy} 已复制整棵子树，这里只覆盖颜色位。 */
+    private static void paint(IChatComponent node, EnumChatFormatting color) {
+        if (node == null) return;
+        ChatStyle style = node.getChatStyle();
+        style = style == null ? new ChatStyle() : style.createShallowCopy();
+        style.setColor(color);
+        node.setChatStyle(style);
+        for (Object child : node.getSiblings()) {
+            if (child instanceof IChatComponent) paint((IChatComponent) child, color);
+        }
     }
 
     /**
@@ -323,13 +393,59 @@ public final class ChatFormat {
         return true;
     }
 
+    /**
+     * 把悬停配置拼成一个多行组件。
+     *
+     * <p>整行占位符都解析成空（例如跨服消息没有 {worldid}）时跳过这一行，
+     * 否则悬停框里会多出一条空白；配置里手写的空串仍保留，那是用来分隔段落的。
+     */
     private static IChatComponent hover(List<String> lines, Ctx ctx) {
         ChatComponentText root = new ChatComponentText("");
-        for (int i = 0; i < lines.size(); i++) {
-            if (i > 0) root.appendSibling(new ChatComponentText("\n"));
-            McText.append(root, expand(lines.get(i), ctx, false));
+        boolean first = true;
+        for (String template : lines) {
+            String value = expand(template, ctx, false);
+            // 手写的空串用来分隔段落，保留
+            if (template == null || template.isEmpty()) {
+                if (!first) root.appendSibling(new ChatComponentText("\n"));
+                first = false;
+                continue;
+            }
+            // 模板里的占位符全解析成空时整行跳过。
+            // 不能只看「展开后有没有可见文字」—— "&6电压: {voltage}" 即使 {voltage} 为空，
+            // 前面的「电压: 」仍然是可见文字，于是会渲染出一行只有标签没有值的空话。
+            if (placeholdersAllEmpty(template, ctx)) continue;
+            if (!first) root.appendSibling(new ChatComponentText("\n"));
+            first = false;
+            McText.append(root, value);
         }
         return root;
+    }
+
+    /**
+     * 模板里的所有占位符是否都展开成空。
+     *
+     * <p>用于决定悬停的某一行要不要整行省略。规则：
+     * <ul>
+     *   <li>模板里没有占位符 → 不算全空（那是管理员手写的固定文案，要显示）</li>
+     *   <li>有占位符且至少一个展开出非空内容 → 不算全空</li>
+     *   <li>有占位符但全部为空 → 整行跳过，避免留下「电压: 」这类只有标签的空行</li>
+     * </ul>
+     */
+    private static boolean placeholdersAllEmpty(String template, Ctx ctx) {
+        boolean sawPlaceholder = false;
+        int i = 0;
+        while (i < template.length()) {
+            int open = template.indexOf('{', i);
+            if (open < 0) break;
+            int close = template.indexOf('}', open);
+            if (close < 0) break;
+            String key = template.substring(open + 1, close);
+            sawPlaceholder = true;
+            String v = builtin(key, ctx);
+            if (v != null && hasVisible(v)) return false;
+            i = close + 1;
+        }
+        return sawPlaceholder;
     }
 
     private static ClickEvent.Action clickAction(String name) {
@@ -369,12 +485,25 @@ public final class ChatFormat {
     private static boolean isBuiltin(String key) {
         return "server".equals(key) || "world".equals(key) || "player".equals(key)
                 || "team".equals(key) || "teamdesc".equals(key) || "teamrank".equals(key)
-                || "teamcolor".equals(key);
+                || "teamcolor".equals(key) || "worldid".equals(key) || "worlddim".equals(key)
+                || "voltage".equals(key);
     }
 
     private static String builtin(String key, Ctx ctx) {
         if ("server".equals(key)) return clean(ctx.server);
-        if ("world".equals(key)) return clean(ctx.world);
+        // 世界名由管理员用 /gtchat world 写入，允许带 & 颜色码（服主要求名字能上色），
+        // 因此这里不做 clean；玩家名等外来字段仍然清洗，避免玩家自己造颜色。
+        if ("world".equals(key)) return ctx.world == null ? "" : ctx.world;
+        if ("worldid".equals(key)) return clean(ctx.worldId);
+        if ("worlddim".equals(key)) return clean(ctx.worldDim);
+        // 电压：取值已带 GT 原生颜色码（如 §eHV）。这里不能 clean ——
+        // clean 会把 §e 一起剥掉，悬停里的电压就掉成白色，与 GT 物品提示对不上。
+        // 只把 & 换成 § 后原样返回，颜色由 GT 的 TIER_COLORS 决定。
+        if ("voltage".equals(key)) {
+            String v = ctx.voltage == null ? "" : ctx.voltage;
+            if (v.isEmpty()) return "";
+            return v.indexOf('&') >= 0 ? v.replace('&', '\u00a7') : v;
+        }
         if ("player".equals(key)) return clean(ctx.player);
         if ("team".equals(key)) return clean(ctx.team);
         if ("teamdesc".equals(key)) return clean(ctx.teamDesc);
@@ -388,7 +517,7 @@ public final class ChatFormat {
         return null;
     }
 
-    /** 名字里出现颜色码字符会打断整行的着色，这里直接去掉。 */
+    /** 玩家名、队伍名里出现颜色码字符会打断整行的着色，这里直接去掉（世界名例外，见 builtin）。 */
     private static String clean(String s) {
         if (s == null) return "";
         return s.replace("&", "").replace("\u00a7", "");

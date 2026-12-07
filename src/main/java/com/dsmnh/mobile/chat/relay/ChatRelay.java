@@ -22,7 +22,10 @@ import com.dsmnh.mobile.chat.HorizonChat;
 import com.dsmnh.mobile.chat.bridge.MobileBridge;
 import com.dsmnh.mobile.chat.chat.ChatFormat;
 import com.dsmnh.mobile.chat.chat.ChatHeads;
+import com.dsmnh.mobile.chat.chat.McText;
 import com.dsmnh.mobile.chat.chat.TeamInfo;
+import com.dsmnh.mobile.chat.chat.VoltageInfo;
+import com.dsmnh.mobile.chat.chat.WorldNames;
 import com.dsmnh.mobile.chat.config.Config;
 import com.dsmnh.mobile.chat.config.Rule;
 import com.dsmnh.mobile.chat.nei.NeiLink;
@@ -33,14 +36,21 @@ import com.dsmnh.mobile.chat.util.MainThread;
 import com.dsmnh.mobile.chat.util.Reflect;
 
 /**
- * 跨服消息的编解码与收发，以及公屏消息的对外投递。
+ * 跨服消息的编解码与收发。
  *
- * <p>对外投递经 {@link ChatSink} 切换：同服 HorizonModServer 就绪时走节点平面 {@code chat.relay}，
- * 否则回退代理 {@code BungeeCord} 通道的 {@code Forward} 子通道。旧 GTC 帧接收端始终保留，
- * 老服务器与无后端场景仍可用；成就、物品链接、手机端消息仍走 {@code Forward}。
+ * <p>传输走代理自带的 {@code BungeeCord} 通道的 {@code Forward} 子通道：后端把消息写给代理，
+ * 代理转发给同一网络内的其它后端，接收端在自己的通道上收到。代理端不需要装任何东西。
  *
  * <p>帧里带来源标识和消息序号：来源标识用来丢弃回环到达的本服消息，序号用于后备去重。
  * 协议版本不一致的帧直接丢弃，避免两代版本共存时出现无法识别的字段。
+ *
+ * <p><b>接收端的着色规则</b>（区分「这条是不是本服发生的」）：
+ * <ul>
+ *   <li><b>玩家聊天</b>：整条灰化，见 {@link ChatFormat#grayOut}。不额外加来源前缀 ——
+ *       行首的 {@code {server}} 片段本来就显示来源服名，灰化后已经能区分；</li>
+ *   <li><b>系统播报</b>：统一渲染成 {@code §8[来源服] §7正文}，带来源前缀；</li>
+ *   <li><b>成就</b>：用本服的成就模板渲染，不灰化（它本来就是一条中性公告）。</li>
+ * </ul>
  */
 public final class ChatRelay {
 
@@ -59,9 +69,34 @@ public final class ChatRelay {
      * 不能的话由它自己发，否则手机端一条成就都收不到（客户端没装本模组时就是这样）。
      */
     public static final byte TYPE_CLIENT_READY = 7;
+    /**
+     * 通用系统播报：BanItem 没收、管理操作、高频红石、核爆、控制台与 RCON 的 {@code say}、
+     * 玩家进出子服等。
+     *
+     * <p>这些播报分散在 Bukkit 插件（BanItem / HorizonAdminMonitor / NeverLag）与 Forge 模组
+     * （EZNuclear）里，它们之间没有可用的公共接口 —— Crucible 虽是混合端，但插件与模组的
+     * 类加载器隔离。因此由各来源在自己的公开播报入口调用本模组的发布方法，统一走这一帧。
+     *
+     * <p>载荷只有一段纯文本：接收端重新渲染成「灰色 + 来源服前缀」，不携带发送端的样式，
+     * 各服的聊天风格因此各自一致。
+     */
+    public static final byte TYPE_BROADCAST = 8;
 
     private static final byte[] MAGIC = { 'G', 'T', 'C', '1' };
-    private static final int MAX_FRAME = 30000;
+    /**
+     * 跨服单帧上限。
+     *
+     * <p><b>硬上限 32767</b>：{@link #send} 用 {@code DataOutputStream.writeShort} 写长度前缀，
+     * 超过 32767 写出去的是截断值（不抛异常），对端立刻解析错位 —— 比直接丢弃更难查。
+     * 再扣掉 Forward / ALL / channel 三处 {@code writeUTF} 的头部开销（约 20 字节），
+     * 这里取 30000，留 2.7 KB 余量。<b>不要调高。</b>
+     *
+     * <p>注意两层长度语义不同：外层 {@code writeShort}（16 位）限整帧，
+     * {@link Out#writeBytes} 内层用 {@code writeInt}（32 位）限单个载荷。
+     */
+    private static final int MAX_RELAY_FRAME = 30000;
+    /** NEI 载荷上限，与 {@link NeiLink#MAX_SHARE_BYTES_LIMIT} 同源，避免两处漂移。 */
+    private static final int NEI_PAYLOAD_LIMIT = NeiLink.MAX_SHARE_BYTES_LIMIT;
     private static final long REPORT_INTERVAL_MS = 3000L;
 
     private static final Map<Long, Boolean> SEEN = new LinkedHashMap<Long, Boolean>(256, 0.75f, false) {
@@ -80,7 +115,76 @@ public final class ChatRelay {
 
     // ------------------------------------------------------------------ 发送
 
-    /** 把一条玩家公屏投递到对外通道。构造与渲染在主线程完成，网络 REQ 另起线程。 */
+    /**
+     * 把一条系统播报发给其它子服。
+     *
+     * <p>供 Bukkit 插件与其它 Forge 模组调用：它们在各自的公开播报入口调一次，
+     * 本服照常显示，其它服收到灰色副本。**必须在主线程调用**（`send` 要用玩家连接做载体）。
+     *
+     * <p>不做前缀白名单过滤 —— 调用方已经明确表示「这是一条要公开的播报」，
+     * 在这里再按文本猜一次只会漏掉改过文案的播报。噪音控制在调用方。
+     *
+     * <p><b>播报固定走 BungeeCord 的自定义通道，与 {@code relay.sink} 取值无关。</b>
+     * 节点平面（{@code chat.relay}）只承载玩家公屏，载荷是契约固定的四字段加队伍尾部；
+     * 播报没有玩家的 UUID、也没有正文之外的语义可放，因此这里始终写一帧 {@code Forward}，
+     * 不经过 {@link #selectSink}/{@link ChatSink}。这样播报同步不必改动节点平面契约。
+     *
+     * @param text 纯文本（可含 {@code §} 颜色码，接收端会统一去掉）
+     */
+    public static void forwardBroadcast(String text) {
+        if (!Config.relayEnabled || !Config.broadcastEnabled) return;
+        String body = ChatFormat.sanitize(text);
+        if (body.isEmpty()) return;
+        // MCDR 的保存/重启播报每台子服各自播一遍，跨服会变成双份刷屏。
+        // 这类事件与别服无关，判定为「本机事件」时不转发（本服仍由调用方自己显示）。
+        if (isLocalOnlyBroadcast(body)) {
+            if (Config.debug) HorizonChat.LOG.info("跨服播报按前缀跳过（本机事件）: " + body);
+            return;
+        }
+        if (body.length() > Config.broadcastMaxLength) {
+            body = body.substring(0, Config.broadcastMaxLength);
+        }
+        try {
+            Out out = new Out(TYPE_BROADCAST);
+            out.writeUtf(body);
+            send(out, null);
+            if (Config.debug) HorizonChat.LOG.info("跨服播报已发出: " + body);
+        } catch (Throwable t) {
+            HorizonChat.LOG.warn("跨服播报发送失败", t);
+        }
+    }
+
+    /**
+     * 这条播报是否属于「只在本服显示」。
+     *
+     * <p>匹配前先用 {@link McText#plain} 去掉颜色码：MCDR 会在文案前拼 {@code §6} / {@code §e}
+     * 之类的码（{@code plugin.py} 的 {@code _deliver}），不剥掉就永远匹配不上前缀。
+     *
+     * <p>只按 {@code startsWith} 判前缀，不做包含匹配 —— 播报正文里可能引用这些词，
+     * 用包含判断会把正常播报吞掉。前缀表为空表示不过滤。
+     */
+    public static boolean isLocalOnlyBroadcast(String text) {
+        if (text == null || text.isEmpty()) return false;
+        java.util.List<String> prefixes = Config.broadcastLocalPrefixes;
+        if (prefixes == null || prefixes.isEmpty()) return false;
+        String plain = McText.plain(text).trim();
+        for (String prefix : prefixes) {
+            if (!prefix.isEmpty() && plain.startsWith(prefix)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 把一条玩家公屏投递到对外通道。
+     *
+     * <p>通道按 {@code relay.sink} 选择：{@code auto} 优先节点平面，节点未就绪时回退
+     * BungeeCord 的 {@code Forward} 子通道；{@code horizon} 只走节点平面；{@code forward}
+     * 只写 {@code Forward} 帧。构造与渲染在主线程完成，节点平面的 REQ 另起线程。
+     *
+     * <p>两条通道的载荷形态不同：节点平面是 {@code chat.relay} 的四字段加队伍尾部
+     * （见 {@link RelayMessage}），所以不需要构造二进制帧；{@code Forward} 走旧 GTC 帧，
+     * 队伍、世界标识、维度、电压都只在帧尾追加，旧接收端读不到就按缺失处理。
+     */
     public static void forwardChat(EntityPlayerMP sender, String message, String ruleName) {
         if (!Config.relayEnabled) return;
         final ChatSink sink = selectSink(sender);
@@ -137,8 +241,13 @@ public final class ChatRelay {
         out.writeUtf(team == null ? "" : team.rank);
         // 队伍颜色是最后加的（1.1.0）：旧接收端读到 EOF 就按缺失处理，不会解析失败
         out.writeUtf(team == null ? "" : team.color);
+        // 1.4.2 追加：世界标识、维度、电压。接收端拼名字与世界的悬停时用得到，
+        // 同样只在尾部追加，旧接收端读不到就忽略。
+        out.writeUtf(WorldNames.ofId(sender));
+        out.writeUtf(String.valueOf(sender.worldObj.provider.dimensionId));
+        out.writeUtf(VoltageInfo.label(sender.getUniqueID()));
         byte[] frame = out.toByteArray();
-        if (frame.length > MAX_FRAME) {
+        if (frame.length > MAX_RELAY_FRAME) {
             HorizonChat.LOG.warn("跨服帧超过上限，已丢弃: " + frame.length);
             return null;
         }
@@ -183,6 +292,13 @@ public final class ChatRelay {
 
     public static void forwardNeiItem(String player, byte[] payload) {
         if (!Config.relayEnabled || !Config.neiEnabled || payload == null) return;
+        // 先判长度再构造帧：超限的载荷本来就会在 send 里被丢弃，
+        // 提前判断可以少一次整帧缓冲与一次 GC 压力
+        if (payload.length > NEI_PAYLOAD_LIMIT) {
+            HorizonChat.LOG.warn("[dsmnhchat] NEI 跨服帧超限，已丢弃: player=" + player
+                + " bytes=" + payload.length + " limit=" + NEI_PAYLOAD_LIMIT);
+            return;
+        }
         try {
             Out out = new Out(TYPE_NEI);
             out.writeUtf(player);
@@ -217,11 +333,12 @@ public final class ChatRelay {
         return caps;
     }
 
-    /** 成就、物品链接、手机端消息仍走旧 Forward 通道，不纳入 chat.relay 的范围。 */
+    /** 成就、物品链接、手机端消息与系统播报仍走旧 Forward 通道，不纳入 {@code chat.relay} 的范围。 */
     private static void send(Out out, EntityPlayerMP preferred) throws Exception {
         byte[] frame = out.toByteArray();
-        if (frame.length > MAX_FRAME) {
-            HorizonChat.LOG.warn("跨服帧超过上限，已丢弃: " + frame.length);
+        if (frame.length > MAX_RELAY_FRAME) {
+            HorizonChat.LOG.warn("跨服帧超过上限，已丢弃: type=" + out.type + " bytes=" + frame.length
+                + " limit=" + MAX_RELAY_FRAME);
             return;
         }
         markSeen(out.id);
@@ -338,9 +455,18 @@ public final class ChatRelay {
             String originDisplay = in.readUTF();
             long id = in.readLong();
 
-            if (originId.equals(Config.serverId)) return;
+            // 回环判定只靠帧序号：代理的 Forward/ALL 会把消息也投回发送方，
+            // 而本服发出的序号在 send() 里就已经登记过，这里一定命中。
+            //
+            // 不能用「来源 id 等于本服 id」判回环：那样两台 `server.id` 写重了的服务器
+            // 会互相把对端消息当回声丢掉，表现为跨服聊天完全不通，且没有任何报错线索
+            // （2026-12-02 双服实测就是这个现象，两台都写成 mgl）。
             if (alreadySeen(id)) return;
             markSeen(id);
+            if (originId.equals(Config.serverId)) {
+                // 能走到这里说明序号是新的，即帧不是本服发的 —— 另一台服用了相同的 id。
+                warnDuplicateId(originId);
+            }
 
             switch (type) {
                 case TYPE_CHAT:
@@ -354,6 +480,9 @@ public final class ChatRelay {
                     break;
                 case TYPE_APP:
                     handleApp(in, originDisplay);
+                    break;
+                case TYPE_BROADCAST:
+                    handleBroadcast(in, originDisplay);
                     break;
                 default:
                     break;
@@ -384,6 +513,17 @@ public final class ChatRelay {
         // 队伍颜色（1.1.0）：不传的话手机端那条消息的名字会从队伍色掉回白色，
         // 和本服聊天的样子对不上 —— 跨服消息最容易看出这个不一致
         final String teamColor = t3;
+        // 1.4.2 追加：世界标识、维度、电压。旧发送端没有这三段，读不到就留空。
+        String w0 = "", w1 = "", w2 = "";
+        try {
+            w0 = in.readUTF();
+            w1 = in.readUTF();
+            w2 = in.readUTF();
+        } catch (java.io.EOFException ignored) {
+        }
+        final String worldId = w0;
+        final String worldDim = w1;
+        final String voltage = w2;
 
         // 控制台留一条带来源的记录：sendChatMsg 那条只有渲染后的文本，
         // 服主查阅日志时不易确认消息来自哪台服务器
@@ -399,14 +539,23 @@ public final class ChatRelay {
                 ChatFormat.Ctx ctx = new ChatFormat.Ctx();
                 ctx.player = sender;
                 ctx.world = world;
+                // 世界标识与维度：悬停里「维度标识」之前一直是空的，就是因为没传这两个字段
+                ctx.worldId = worldId;
+                ctx.worldDim = worldDim;
+                ctx.voltage = voltage;
                 ctx.server = originDisplay;
                 ctx.message = message;
                 ctx.keepClick = Config.relayKeepClick;
                 ctx.team = team;
                 ctx.teamDesc = teamDesc;
                 ctx.teamRank = teamRank;
-                IChatComponent line = ChatFormat.render(ctx, rule(ruleName));
-                // 手机端据此把消息归到玩家气泡，并标注来自哪台服务器
+                // 队伍颜色必须一起还原，否则跨服消息里的名字会掉回默认青色，
+                // 与本服同一个人在聊天里的颜色对不上 —— 一眼就能看出「这条是从别的服来的」。
+                ctx.teamColor = teamColor;
+                IChatComponent line = renderRemote(ctx, ruleName);
+                // 手机端据此把消息归到玩家气泡，并标注来自哪台服务器。
+                // 传的是灰化后的同一个对象：手机端按对象身份认领这次广播，
+                // 换了对象或原地修改都会让两侧配色对不上。
                 MobileBridge.push(line, sender, world, message, originDisplay, true, MobileBridge.KIND_GAME,
                     team, teamColor);
                 MinecraftServer.getServer().getConfigurationManager().sendChatMsg(line);
@@ -476,9 +625,68 @@ public final class ChatRelay {
         return head;
     }
 
+    /**
+     * 接收其它子服转发过来的系统播报。
+     *
+     * <p>渲染成「深灰来源服前缀 + 灰色正文」：整条灰化是为了让玩家一眼分清
+     * 这是别服发生的事，与本服播报区分开。正文里的颜色码一律清掉 ——
+     * 保留发送端的配色会让远端消息看起来像本服的，反而更难分辨。
+     */
+    private static void handleBroadcast(DataInputStream in, String originDisplay) throws Exception {
+        final String text = in.readUTF();
+        if (Config.relayLog) {
+            HorizonChat.LOG.info("[跨服播报] " + originDisplay + " → " + Config.serverDisplay + ": " + text);
+        }
+        MainThread.submit(new Runnable() {
+
+            @Override
+            public void run() {
+                MinecraftServer.getServer().getConfigurationManager().sendChatMsg(renderBroadcast(originDisplay, text));
+            }
+        });
+    }
+
+    /**
+     * 远端播报的显示样式：{@code §8[来源服] §7正文}。
+     *
+     * <p>来源服用深灰、正文用浅灰，两者都不带发送端的任何颜色码，
+     * 因此不管原播报是金色警告还是红色警报，到了别服都统一成灰的。
+     */
+    private static IChatComponent renderBroadcast(String originDisplay, String text) {
+        ChatComponentText head = new ChatComponentText("[" + originDisplay + "] ");
+        head.getChatStyle().setColor(EnumChatFormatting.DARK_GRAY);
+
+        ChatComponentText body = new ChatComponentText(stripColors(text));
+        body.getChatStyle().setColor(EnumChatFormatting.GRAY);
+        head.appendSibling(body);
+        return head;
+    }
+
+    /** 去掉 {@code §x} 颜色码，只留可见文本。 */
+    private static String stripColors(String s) {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\u00a7' && i + 1 < s.length()) {
+                i++;
+                continue;
+            }
+            sb.append(c);
+        }
+        return sb.toString();
+    }
+
     private static void handleNei(DataInputStream in, String originDisplay) throws Exception {
         final String player = in.readUTF();
-        final byte[] payload = new byte[in.readInt()];
+        // 先校验再分配：异常帧的 int 长度可以让下一行的 new 直接吃掉整个堆
+        final int len = in.readInt();
+        if (len < 0 || len > NEI_PAYLOAD_LIMIT) {
+            HorizonChat.LOG.warn("[dsmnhchat] 跨服 NEI 帧长度异常，已丢弃: player=" + player
+                + " bytes=" + len + " limit=" + NEI_PAYLOAD_LIMIT);
+            return;
+        }
+        final byte[] payload = new byte[len];
         in.readFully(payload);
         if (!Config.neiEnabled) return;
         MainThread.submit(new Runnable() {
@@ -594,6 +802,45 @@ public final class ChatRelay {
 
     // ------------------------------------------------------------------ 调试
 
+    /**
+     * 跨服玩家聊天的接收端渲染：按发送端的规则渲好，再按开关整条灰化。
+     *
+     * <p>生产路径（{@link #handleChat}）与测试路径（{@link #renderRemoteDebug}）
+     * 都只走这一个入口 —— 早先测试单独手渲过一次，结果接收端的着色改动在测试里看不见，
+     * 这正是「灰化」长期以为已实现、实际却没生效的原因。渲染决策只能有一处。
+     */
+    private static IChatComponent renderRemote(ChatFormat.Ctx ctx, String ruleName) {
+        IChatComponent line = ChatFormat.render(ctx, rule(ruleName));
+        // 必须压在渲染之后：发送端的规则写的是金色括号、队伍色名字、管理员红名，
+        // 只覆盖行首那一小段没有用，后面的颜色码会把整行重新上色。
+        // 开关只作用在接收端，本服聊天走 HorizonChat 的渲染路径，不受影响。
+        if (Config.relayGrayRemote) line = ChatFormat.grayOut(line);
+        // 真正下发的对象是否已变灰，只有把组件序列化出来才算证据 ——
+        // 灰化是在渲染之后追加的一步，写错位置（例如只灰化了返回给测试的副本）
+        // 会让「测试通过、玩家看到的还是彩色」同时成立。仅在 debug 打开时输出。
+        if (Config.debug) HorizonChat.LOG.info("[跨服] 下发组件: " + com.dsmnh.mobile.chat.util.Reflect.toJson(line));
+        return line;
+    }
+
+    /**
+     * 测试用：按<b>接收端真实路径</b>渲染一条跨服玩家聊天，只返回组件、不广播。
+     *
+     * <p>存在的理由同 {@link #renderRemote}：{@code /gtchat test relay} 早先另建了一个 ctx
+     * 手工渲染，与真实接收路径不是同一条代码 —— 接收端漏掉的改动在测试里永远看不见。
+     */
+    public static IChatComponent renderRemoteDebug(String originDisplay, String sender, String world,
+        String worldId, String worldDim, String message, String ruleName) {
+        ChatFormat.Ctx ctx = new ChatFormat.Ctx();
+        ctx.player = sender;
+        ctx.world = world;
+        ctx.worldId = worldId;
+        ctx.worldDim = worldDim;
+        ctx.server = originDisplay;
+        ctx.message = ChatFormat.sanitize(message);
+        ctx.keepClick = Config.relayKeepClick;
+        return renderRemote(ctx, ruleName);
+    }
+
     /** 构造一条「来自其它服务器」的聊天，用来在没有第二个服务器时验证接收链路。 */
     public static void debugInject(String originId, String originDisplay, String sender, String message) {
         try {
@@ -635,6 +882,22 @@ public final class ChatRelay {
 
     private static synchronized void markSeen(long id) {
         SEEN.put(id, Boolean.TRUE);
+    }
+
+    /** 同一份 id 冲突每轮只提示一次，避免每条消息刷一条日志。 */
+    private static final java.util.Set<String> WARNED_DUPLICATE_ID = new java.util.HashSet<String>();
+
+    /**
+     * 另一台服务器的 {@code server.id} 与本服相同。
+     *
+     * <p>跨服本身仍然工作（回环判定已改为按序号），但去重表是按序号记的，
+     * id 相同会让 {@code /gtchat status} 的来源标注互相混淆，也让排查变难。
+     * 这里只提示一次，不阻断消息。
+     */
+    private static synchronized void warnDuplicateId(String id) {
+        if (!WARNED_DUPLICATE_ID.add(id)) return;
+        HorizonChat.LOG.warn("[dsmnhchat] 收到 server.id 与本服相同的跨服消息（来源 id=" + id
+            + "）：跨服仍可工作，但两台服应配置不同的 relay.server.id");
     }
 
     // ------------------------------------------------------------------ 帧

@@ -35,9 +35,11 @@ public final class Config {
     public static final List<Rule> rules = new ArrayList<Rule>();
     public static final Map<String, Style> styles = new LinkedHashMap<String, Style>();
     /**
-     * 旧版的世界名配置节，仅用于一次性迁移到世界名文件（{@link com.dsmnh.mobile.chat.chat.WorldNameTable}）。
+     * 旧版本的世界名配置；只在首次启动迁移到世界名文件时读取一次，不参与显示。
      *
-     * <p>世界名现在存在主世界文件夹里、由 {@code /gtchat world} 维护；这里不再参与显示。
+     * <p>世界名存在主世界文件夹的 {@code dsmnhchat-worlds.yml} 与 {@code dsmnhchat-homes.yml} 里，
+     * 由 {@code /gtchat world} 与 {@code /gtchat home} 维护（规则见
+     * {@link com.dsmnh.mobile.chat.chat.WorldNames}）。
      */
     public static final Map<Integer, String> worldNames = new LinkedHashMap<Integer, String>();
 
@@ -57,14 +59,82 @@ public final class Config {
      */
     public static int relayMinProtocol = 1;
     public static boolean relayKeepClick = false;
+    /**
+     * 灰化的出厂默认值。
+     *
+     * <p>解析时必须用它、不能用字段自己当前的值作缺省：{@code Config.reload()} 整体重载，
+     * 若缺省取字段现值，那么「先把 {@code gray-remote} 改成 false、再把这行删掉」
+     * 会一直停在 false —— 配置里已经没有这个键，行为却回不到默认，排查时极难发现。
+     * 这类「删掉键应当回到出厂值」的默认值都要写成独立常量。
+     */
+    public static final boolean RELAY_GRAY_REMOTE_DEFAULT = true;
+
+    /**
+     * 别的子服转发来的<b>玩家聊天</b>是否整条灰化。
+     *
+     * <p>只影响接收端：本服自己的聊天、以及本服发出的消息在别服的表现，
+     * 各自按那台服的配置走。系统播报不受本开关控制 —— 它一直是灰的
+     * （见 {@code ChatRelay.renderBroadcast}），且带来源服前缀。
+     */
+    public static boolean relayGrayRemote = RELAY_GRAY_REMOTE_DEFAULT;
     /** 跨服消息是否额外写一条带来源的日志（便于在控制台检索日志） */
     public static boolean relayLog = true;
+
+    /**
+     * 「只在本服显示」的出厂前缀表。
+     *
+     * <p>与 {@code RELAY_GRAY_REMOTE_DEFAULT} 同一个道理：缺省值必须写成独立常量，
+     * 不能取字段当前值 —— 否则「先改配置、再删掉配置项」会一直停在改过的值上。
+     */
+    public static final List<String> BROADCAST_LOCAL_PREFIXES_DEFAULT =
+        java.util.Collections.unmodifiableList(java.util.Arrays.asList(
+            "【自动保存】", "【自动重启】", "【计划重启】", "【手动关服】", "【手动重启】"));
+
+    /** 系统播报跨服同步总开关（BanItem / 管理播报 / 高频红石 / 核爆 / say 等） */
+    public static boolean broadcastEnabled = true;
+    /** 单条跨服播报的最大字符数，超出截断：播报里可能有坐标与物品名，留足但不放任 */
+    public static int broadcastMaxLength = 256;
+    /**
+     * 以这些前缀开头的播报只在本服显示，不跨服。
+     *
+     * <p><b>为什么需要</b>：MCDR 的自动保存与重启是<b>每台子服各自按自己排期执行</b>的，
+     * 两台服同时开着就会各播一遍，再互相转发一遍 —— 玩家在两服看到的都是双份，表现为刷屏。
+     * 这类事件与「别的服发生了什么」无关，玩家没有跨服知道它的必要。
+     *
+     * <p>前缀取自 MCDR 插件 {@code AutoSaveRestart} 的默认文案。生产若改过文案，
+     * 需要把新前缀加进 {@code broadcast.local-prefixes}。
+     */
+    public static List<String> broadcastLocalPrefixes = new ArrayList<String>(BROADCAST_LOCAL_PREFIXES_DEFAULT);
+
+    /**
+     * 传送时允许加载尚未加载的维度。
+     *
+     * <p>这是 {@code /gtchat <维度>} 能传到「从没去过的世界」的前提：原版
+     * {@code worldServerForDimension} 在目标世界不在内存里时会把它加载进来。
+     * 关掉后本模组只允许传送到已加载的维度，未加载的直接拒绝并回显。
+     */
+    public static boolean teleportLoadDimension = true;
+    /** 出生点被占时向上找空位的最大格数；0 表示不做安全检查 */
+    public static int teleportSpawnSearch = 16;
+
+    /** 玩家升入新电压档时的全服播报 */
+    public static boolean voltageAnnounce = true;
+    /** 电压播报的文案，{@code {player}} 与 {@code {voltage}} 会被替换 */
+    public static String voltageLayout = "&e{player} &7已进入 &f{voltage} &7阶段";
 
     public static boolean achievementEnabled = true;
     public static String achievementLayout = "&e{player} &7达成了成就 &b{achievement}";
 
     public static boolean neiEnabled = true;
     public static String neiLayout = "&e{player} &7分享了 {item}";
+    /**
+     * 单次 NEI 分享允许的最大 NBT 字节数（未压缩），{@code 0} 表示关闭守卫。
+     *
+     * <p>越界值在 {@link #reload()} 里被钳制到
+     * {@code [NeiLink.MIN_SHARE_BYTES, NeiLink.MAX_SHARE_BYTES_LIMIT]}：
+     * 太小会误拒正常分享，太大则贴近 1.7.10 单包 {@code writeShort} 的 32767 硬上限。
+     */
+    public static int neiMaxShareBytes = 8192;
 
     /** 最近一次加载失败的原因，给 {@code /gtchat reload} 回显用。 */
     public static String lastError = null;
@@ -144,7 +214,16 @@ public final class Config {
                 relayMinProtocol = relayProtocol;
             }
             relayKeepClick = bool(relay.get("keep-click"), relayKeepClick);
+            relayGrayRemote = bool(relay.get("gray-remote"), RELAY_GRAY_REMOTE_DEFAULT);
             relayLog = bool(relay.get("log"), relayLog);
+
+            Map<String, Object> bc = map(root.get("broadcast"));
+            broadcastEnabled = bool(bc.get("enabled"), broadcastEnabled);
+            broadcastMaxLength = num(bc.get("max-length"), broadcastMaxLength);
+            if (broadcastMaxLength < 32) broadcastMaxLength = 32;
+            broadcastLocalPrefixes = parsePrefixes(bc.get("local-prefixes"));
+            voltageAnnounce = bool(bc.get("voltage-announce"), voltageAnnounce);
+            voltageLayout = str(bc.get("voltage-layout"), voltageLayout);
 
             Map<String, Object> ach = map(root.get("achievements"));
             achievementEnabled = bool(ach.get("enabled"), achievementEnabled);
@@ -153,6 +232,14 @@ public final class Config {
             Map<String, Object> nei = map(root.get("nei"));
             neiEnabled = bool(nei.get("enabled"), neiEnabled);
             neiLayout = str(nei.get("layout"), neiLayout);
+            neiMaxShareBytes = shareBytes(nei.get("max-share-bytes"), neiMaxShareBytes);
+
+            Map<String, Object> tp = map(root.get("teleport"));
+            teleportLoadDimension = bool(tp.get("load-dimension"), teleportLoadDimension);
+            teleportSpawnSearch = num(tp.get("spawn-search"), teleportSpawnSearch);
+            // 往负数或过大的值走都会让「向上找落脚点」变成主线程上的长循环
+            if (teleportSpawnSearch < 0) teleportSpawnSearch = 0;
+            if (teleportSpawnSearch > 64) teleportSpawnSearch = 64;
 
             debug = bool(root.get("debug"), debug);
 
@@ -165,6 +252,36 @@ public final class Config {
             lastError = e.toString();
             HorizonChat.LOG.warn("配置加载失败，沿用上一次的值", e);
         }
+    }
+
+    /**
+     * {@code broadcast.local-prefixes}：把配置里的列表读成前缀表。
+     *
+     * <p>三种输入的语义必须区分开，否则「关掉过滤」这件事做不到：
+     * <ul>
+     *   <li><b>没写这个键</b>（{@code null}）→ 用出厂五条；</li>
+     *   <li><b>空列表</b> → 一个前缀也没有，等于<b>不过滤</b>，恢复旧的全量跨服；</li>
+     *   <li><b>有内容</b> → 按写的一字不差地用。</li>
+     * </ul>
+     * 列表里空串会被丢掉：`  - ''` 这种写法留下一个空前缀，会让**任何**播报都命中。
+     *
+     * <p>这里刻意不做大小写或全角半角归一化：前缀是给人对照日志手工抄的，
+     * 归一化会让「看着一样但匹配不上」的配置更难排查。
+     */
+    private static List<String> parsePrefixes(Object raw) {
+        if (raw == null) return new ArrayList<String>(BROADCAST_LOCAL_PREFIXES_DEFAULT);
+        if (!(raw instanceof List)) {
+            HorizonChat.LOG.warn("broadcast.local-prefixes 不是列表，已使用出厂前缀表");
+            return new ArrayList<String>(BROADCAST_LOCAL_PREFIXES_DEFAULT);
+        }
+        List<String> out = new ArrayList<String>();
+        for (Object o : (List<?>) raw) {
+            if (o == null) continue;
+            String s = String.valueOf(o).trim();
+            if (s.isEmpty()) continue;
+            out.add(s);
+        }
+        return out;
     }
 
     private static void parseRules(Map<String, Object> section) {
@@ -196,8 +313,35 @@ public final class Config {
                 hover.add((String) rawHover);
             }
             Map<String, Object> click = map(body.get("click"));
-            styles.put(e.getKey(), new Style(text, hover, str(click.get("action"), ""), str(click.get("value"), "")));
+            List<String> finalHover = ensureVoltageHover(e.getKey(), hover);
+            styles.put(e.getKey(), new Style(text, finalHover, str(click.get("action"), ""), str(click.get("value"), "")));
         }
+    }
+
+    /**
+     * 给名字片段的悬停补一行电压。
+     *
+     * <p>已有服务器的 {@code style.yml} 是旧版本写出的，不会自动补新占位符 ——
+     * {@link #ensure} 只在文件不存在时才落默认值。而「升级后悬停里看不到电压」
+     * 是必然发生的，因此在这里补。已有 {@code {voltage}} 就不重复加。
+     *
+     * <p>插入位置按片段区分：玩家的悬停第一行是名字，电压跟在后面；
+     * 管理员的悬停里第一行是名字、第二行是「管理员」标记，电压放在标记之后，
+     * 这样「管理员」这个身份仍然紧跟名字，不会被电压隔开。
+     */
+    private static List<String> ensureVoltageHover(String styleName, List<String> hover) {
+        if (!"player".equals(styleName) && !"playerop".equals(styleName)) return hover;
+        for (String line : hover) {
+            if (line != null && line.contains("{voltage}")) return hover;
+        }
+        int insertAt = "playerop".equals(styleName) ? Math.min(2, hover.size()) : Math.min(1, hover.size());
+        List<String> out = new ArrayList<String>(hover.size() + 1);
+        out.addAll(hover.subList(0, insertAt));
+        // 电压值自带 GT 原生颜色（如 §eHV），因此这里不能再用 &f 覆盖它
+        out.add("&6电压: {voltage}");
+        out.addAll(hover.subList(insertAt, hover.size()));
+        HorizonChat.LOG.info("已为样式片段 " + styleName + " 的悬停补上电压行");
+        return out;
     }
 
     private static String read(String name) throws Exception {
@@ -246,6 +390,7 @@ public final class Config {
         return def;
     }
 
+    /** {@code chat-heads}：auto / on / off，也接受 true / false */
     /**
      * 旧配置的通道名 gtnchat 自动迁移为 dsmnhchat 并写回文件。
      * 只替换该行的值，保留注释与其余内容；写回失败时本次仍按新值运行。
@@ -277,7 +422,6 @@ public final class Config {
         return "auto";
     }
 
-    /** {@code chat-heads}：auto / on / off，也接受 true / false */
     private static int headsMode(Object o, int def) {
         if (o == null) return def;
         String s = String.valueOf(o).trim();
@@ -285,5 +429,23 @@ public final class Config {
         if ("off".equalsIgnoreCase(s) || "false".equalsIgnoreCase(s)) return CHAT_HEADS_OFF;
         if ("auto".equalsIgnoreCase(s)) return CHAT_HEADS_AUTO;
         return def;
+    }
+
+    /**
+     * {@code nei.max-share-bytes}：{@code 0} 关闭守卫，其余钳制到
+     * {@code [MIN_SHARE_BYTES, MAX_SHARE_BYTES_LIMIT]}。
+     */
+    private static int shareBytes(Object o, int def) {
+        int v = num(o, def);
+        if (v == 0) return 0;
+        int lo = com.dsmnh.mobile.chat.nei.NeiLink.MIN_SHARE_BYTES;
+        int hi = com.dsmnh.mobile.chat.nei.NeiLink.MAX_SHARE_BYTES_LIMIT;
+        if (v < lo || v > hi) {
+            int clamped = v < lo ? lo : hi;
+            HorizonChat.LOG.warn("nei.max-share-bytes 超出范围（" + v + "），已按 " + clamped
+                + " 处理：允许 0 或 " + lo + "~" + hi);
+            return clamped;
+        }
+        return v;
     }
 }
