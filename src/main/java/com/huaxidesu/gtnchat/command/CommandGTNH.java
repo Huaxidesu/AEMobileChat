@@ -35,7 +35,7 @@ import com.huaxidesu.gtnchat.relay.ChatRelay;
 /** {@code /gtchat}：重载配置、查看状态、在没人聊天时造几条消息做验证。 */
 public class CommandGTNH implements ICommand {
 
-    private static final List<String> SUB = Arrays.asList("reload", "version", "status", "world", "home", "test");
+    private static final List<String> SUB = Arrays.asList("reload", "version", "status", "world", "home", "test", "tpx");
 
     @Override
     public String getCommandName() {
@@ -44,7 +44,7 @@ public class CommandGTNH implements ICommand {
 
     @Override
     public String getCommandUsage(ICommandSender sender) {
-        return "/gtchat reload | version | status | world | home | test ... ｜ 传送：/gtchat <维度> 或 /gtchat <玩家> <维度>";
+        return "/gtchat reload | version | status | world | home | test ... | tpx <维度> | tpx <玩家> <维度>";
     }
 
     @Override
@@ -101,44 +101,52 @@ public class CommandGTNH implements ICommand {
             test(sender, args);
             return;
         }
-        // 兜底：/gtchat <维度> 与 /gtchat <玩家> <维度>（可带显式 tp 前缀）。
-        // 放在最后，保证不会抢走上面的子命令。
-        if (tp(sender, args)) return;
+        // 传送：/gtchat tpx <维度> 与 /gtchat tpx <玩家> <维度>
+        if ("tpx".equals(sub)) {
+            tpx(sender, args.length > 1 ? Arrays.copyOfRange(args, 1, args.length) : new String[0]);
+            return;
+        }
         reply(sender, getCommandUsage(sender));
     }
 
     /**
-     * 传送：{@code /gtchat [tp] <维度>} 把自己送过去，{@code /gtchat [tp] <玩家> <维度>} 送别人。
+     * 传送：{@code /gtchat tpx <维度>} 把自己送过去，{@code /gtchat tpx <玩家> <维度>} 送别人。
      *
-     * <p>返回 {@code false} 表示「这不是一条传送命令」，交给调用方回显用法；
-     * 返回 {@code true} 表示已经处理（无论成功还是失败都会回显原因）。
+     * <p><b>必须是 {@code tpx} 这个显式子命令</b>：早先做成「无前缀兜底」时，
+     * {@code /gtchat <维度>} 与现有子命令共用第一个参数位，玩家输错一个子命令名
+     * 会被当成维度名去解析，回显「找不到维度」，看起来像维度写错了而不是命令写错了。
+     * 用固定前缀后，命令名与维度名彻底分开。
      *
      * <p>参数个数决定语义，不做「先当玩家名试、再当维度名试」的回退：
      * 那会让「玩家名恰好和维度名重名」变成隐式行为，排查时极难看出走了哪条分支。
      */
-    private boolean tp(ICommandSender sender, String[] args) {
-        String[] rest = args;
-        // 显式 tp 前缀：剥掉后与无前缀形式走同一条逻辑
-        if (args.length > 0 && "tp".equals(args[0].toLowerCase())) {
-            rest = Arrays.copyOfRange(args, 1, args.length);
+    private void tpx(ICommandSender sender, String[] rest) {
+        if (rest.length == 0) {
+            reply(sender, "用法：/gtchat tpx <维度>  或  /gtchat tpx <玩家> <维度>");
+            reply(sender, "维度可写 ID（1）、dimN（dim1）、world、中文名（末地）或 /gtchat world 起的名字");
+            return;
         }
-        if (rest.length == 0 || rest.length > 2) return false;
+        if (rest.length > 2) {
+            reply(sender, "用法：/gtchat tpx <维度>  或  /gtchat tpx <玩家> <维度>");
+            return;
+        }
 
         // 单参数：只有自传才合法；控制台没有「自己」可言
         if (rest.length == 1) {
             EntityPlayerMP self = asPlayer(sender);
             if (self == null) {
-                reply(sender, "控制台请指定玩家名：/gtchat <玩家> <维度>");
-                return true;
+                reply(sender, "控制台请指定玩家名：/gtchat tpx <玩家> <维度>");
+                return;
             }
             DimResolver.Result dim = DimResolver.resolve(rest[0]);
             if (!dim.ok()) {
                 reply(sender, "传送失败：" + dim.error);
                 reply(sender, "可用名字：" + joinShort(DimResolver.candidates(), 12)
                     + "，或直接写维度 ID（如 1、dim1）");
-                return true;
+                return;
             }
-            return doTeleport(sender, self, dim);
+            doTeleport(sender, self, dim);
+            return;
         }
 
         // 双参数：<玩家> <维度>
@@ -146,25 +154,25 @@ public class CommandGTNH implements ICommand {
             : MinecraftServer.getServer().getConfigurationManager().func_152612_a(rest[0]);
         if (target == null) {
             reply(sender, "玩家不在线：" + rest[0]);
-            return true;
+            return;
         }
         DimResolver.Result dim = DimResolver.resolve(rest[1]);
         if (!dim.ok()) {
             reply(sender, "传送失败：" + dim.error);
             reply(sender, "可用名字：" + joinShort(DimResolver.candidates(), 12)
                 + "，或直接写维度 ID（如 1、dim1）");
-            return true;
+            return;
         }
-        return doTeleport(sender, target, dim);
+        doTeleport(sender, target, dim);
     }
 
     /** 执行一次传送并把结果分别回显给执行者与目标玩家。 */
-    private boolean doTeleport(ICommandSender sender, EntityPlayerMP target,
+    private void doTeleport(ICommandSender sender, EntityPlayerMP target,
         DimResolver.Result dim) {
         DimensionTeleporter.Result r = DimensionTeleporter.teleport(target, dim.dim);
         if (!r.ok) {
             reply(sender, "传送失败：" + r.message);
-            return true;
+            return;
         }
         String where = "维度 " + r.dim + " 出生点 " + r.x + "," + r.y + "," + r.z;
         boolean self = sender instanceof EntityPlayerMP && sender == target;
@@ -174,7 +182,6 @@ public class CommandGTNH implements ICommand {
             IChatComponent note = McText.of("&7[GTNHChat] &e你被管理员传送到了 &f" + where);
             target.addChatMessage(note);
         }
-        return true;
     }
 
     /** 在线玩家名，供传送命令的 Tab 补全用；服务端未就绪时返回空表。 */
@@ -873,7 +880,6 @@ public class CommandGTNH implements ICommand {
             for (String s : SUB) {
                 if (s.startsWith(head)) out.add(s);
             }
-            if ("tp".startsWith(head)) out.add("tp");
             for (String name : DimResolver.candidates()) {
                 if (name.toLowerCase().startsWith(head) && !out.contains(name)) out.add(name);
             }
@@ -888,19 +894,15 @@ public class CommandGTNH implements ICommand {
         if (args.length == 2 && "home".equalsIgnoreCase(args[0])) {
             return Arrays.asList("list", "set", "remove", "here");
         }
-        // 传送：第二个参数既可能是玩家名，也可能是维度名，两者都给
-        if (args.length == 2) {
+        // /gtchat tpx <维度> 与 /gtchat tpx <玩家> <维度>
+        if (args.length == 2 && "tpx".equalsIgnoreCase(args[0])) {
             List<String> out = new ArrayList<String>(onlineNames());
             for (String name : DimResolver.candidates()) {
                 if (!out.contains(name)) out.add(name);
             }
             return out;
         }
-        // /gtchat <玩家> <维度> 的第三个参数
-        if (args.length == 3 && "tp".equalsIgnoreCase(args[0])) {
-            return DimResolver.candidates();
-        }
-        if (args.length == 3) {
+        if (args.length == 3 && "tpx".equalsIgnoreCase(args[0])) {
             return DimResolver.candidates();
         }
         return null;
