@@ -131,13 +131,15 @@ public class CommandGTNH implements ICommand {
             return;
         }
 
-        // 单参数：只有自传才合法；控制台没有「自己」可言
+        // 单参数：只有自传才合法。这里**必须**要求发送者本人是玩家 ——
+        // 不能用 asPlayer()：它对控制台会回退成「第一个在线玩家」，
+        // 那样控制台执行 `gtchat tpx 末地` 会把一个无关玩家传走。
         if (rest.length == 1) {
-            EntityPlayerMP self = asPlayer(sender);
-            if (self == null) {
+            if (!(sender instanceof EntityPlayerMP)) {
                 reply(sender, "控制台请指定玩家名：/gtchat tpx <玩家> <维度>");
                 return;
             }
+            EntityPlayerMP self = (EntityPlayerMP) sender;
             DimResolver.Result dim = DimResolver.resolve(rest[0]);
             if (!dim.ok()) {
                 reply(sender, "传送失败：" + dim.error);
