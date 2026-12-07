@@ -3,9 +3,16 @@ package com.dsmnh.mobile.chat.relay;
 import java.lang.reflect.Method;
 import java.util.Map;
 
+import net.minecraft.entity.player.EntityPlayerMP;
+
+import com.dsmnh.mobile.chat.chat.VoltageInfo;
+import com.dsmnh.mobile.chat.chat.WorldNames;
+
 /**
  * 节点平面投递：经同服 HorizonModServer 的 NodeClient 发送 REQ chat.relay。
  * 节点凭证与连接由 HorizonModServer 持有，本类只做反射调用，不建立第二套鉴权连接。
+ *
+ * <p>投递的是 {@link RelayMessage#params()}，1.6.7 起尾部可带世界、维度与电压（见 {@link #withFacts}）。
  */
 public final class HorizonNodeChatSink implements ChatSink {
 
@@ -67,6 +74,36 @@ public final class HorizonNodeChatSink implements ChatSink {
     @Override
     public boolean async() {
         return true;
+    }
+
+    /**
+     * 补齐节点平面载荷尾部的跨服渲染信息：世界显示名、维度与电压。
+     *
+     * <p><b>必须在主线程调用</b>：世界名要读玩家所在世界与维度，电压要查 BetterQuesting 的任务缓存。
+     * {@code chat.relay} 的 REQ 在另一个线程等待后端响应，因此三项在这里取好后再交给
+     * {@link #deliver}，投递线程不再碰玩家与世界对象。
+     *
+     * <p>三项各自按「取到才写」处理：任何一项为空时该键不出现，载荷与 1.6.6 的形态一致。
+     * 世界名优先取显示名（与 {@code Forward} 帧里的世界段同源），显示名取不到时退世界标识。
+     */
+    public static RelayMessage withFacts(RelayMessage message, EntityPlayerMP sender) {
+        if (message == null || sender == null) return message;
+        String world = WorldNames.of(sender);
+        if (world.isEmpty()) world = WorldNames.ofId(sender);
+        String dim = "";
+        String voltage = "";
+        try {
+            dim = String.valueOf(sender.dimension);
+        } catch (Throwable ignored) {
+            // 取不到维度时该键不出现
+        }
+        try {
+            voltage = VoltageInfo.label(sender.getUniqueID());
+        } catch (Throwable ignored) {
+            // 没装 BetterQuesting 或尚未算过电压时该键不出现
+        }
+        return RelayMessage.publicMessage(message.from(), message.text(), message.srv(),
+            message.team(), message.teamColor(), message.teamSource(), world, dim, voltage);
     }
 
     @Override

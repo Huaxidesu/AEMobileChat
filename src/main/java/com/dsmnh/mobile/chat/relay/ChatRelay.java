@@ -181,9 +181,10 @@ public final class ChatRelay {
      * BungeeCord 的 {@code Forward} 子通道；{@code horizon} 只走节点平面；{@code forward}
      * 只写 {@code Forward} 帧。构造与渲染在主线程完成，节点平面的 REQ 另起线程。
      *
-     * <p>两条通道的载荷形态不同：节点平面是 {@code chat.relay} 的四字段加队伍尾部
+     * <p>两条通道的载荷形态不同：节点平面是 {@code chat.relay} 的四字段加队伍尾部与跨服渲染信息
      * （见 {@link RelayMessage}），所以不需要构造二进制帧；{@code Forward} 走旧 GTC 帧，
      * 队伍、世界标识、维度、电压都只在帧尾追加，旧接收端读不到就按缺失处理。
+     * 两条通道的世界、维度与电压都在主线程取好，投递线程只做网络等待。
      */
     public static void forwardChat(EntityPlayerMP sender, String message, String ruleName) {
         if (!Config.relayEnabled) return;
@@ -192,10 +193,14 @@ public final class ChatRelay {
         try {
             // 队伍信息每帧只查一次（TeamInfo 自带 5 秒缓存），节点平面载荷与 GTC 帧共用
             final TeamInfo.Info team = TeamInfo.of(sender);
-            final RelayMessage msg = RelayMessage.publicMessage(
+            RelayMessage payload = RelayMessage.publicMessage(
                 sender.getUniqueID().toString(), message, Config.serverDisplay,
                 team == null ? "" : team.name, team == null ? "" : team.color,
                 team == null ? "" : team.source);
+            // 节点平面 1.6.7 尾部三项：GTC 帧那边由 buildGtcChatFrame 各自写入，
+            // 这里补在载荷上，取不到的项不进载荷（参见 HorizonNodeChatSink.withFacts）
+            if (!sink.needsGtcFrame()) payload = HorizonNodeChatSink.withFacts(payload, sender);
+            final RelayMessage msg = payload;
             final byte[] frame = sink.needsGtcFrame()
                 ? buildGtcChatFrame(sender, message, ruleName, team) : null;
             if (sink.needsGtcFrame() && frame == null) return;
@@ -820,6 +825,56 @@ public final class ChatRelay {
         // 会让「测试通过、玩家看到的还是彩色」同时成立。仅在 debug 打开时输出。
         if (Config.debug) HorizonChat.LOG.info("[跨服] 下发组件: " + com.dsmnh.mobile.chat.util.Reflect.toJson(line));
         return line;
+    }
+
+    /**
+     * 接收端渲染桥：把节点平面（{@code chat.relay} → {@code chat} 流）收到的一条公屏消息
+     * 渲染成与本模组 {@code Forward} 通道完全相同的样式。
+     *
+     * <p>存在的理由：生产链路的远端消息由同服的 HorizonModServer 显示，它拿不到
+     * {@link ChatFormat.Ctx}，只能拼一条固定前缀的纯文本，于是远端消息既不走 {@code style.yml}、
+     * 也不会整条灰化、悬停里也没有世界与维度与电压。本方法把渲染收敛回本模组，
+     * 经反射调用（{@code compat/ChatCompat}），渲染决策仍然只有 {@link #renderRemote} 一处。
+     *
+     * <p><b>线程</b>：只依赖入参与配置，不读世界与玩家对象、不发包、不投递，
+     * 因此可以在调用方线程直接执行；需要 {@link MainThread} 的广播由调用方负责。
+     *
+     * @param senderName 发送者显示名；为空时无法套用样式表（名字是行内的主体），返回 {@code null}
+     * @param text       正文
+     * @param srv        来源子服显示名
+     * @param world      世界显示名
+     * @param worldId    世界标识（存档目录名一类）；节点平面不携带该键时传空串，悬停里少一行
+     * @param worldDim   维度标识
+     * @param voltage    电压档位文本
+     * @param team       队伍名
+     * @param teamColor  队伍颜色码字符
+     * @param teamSource 队伍来源；只随签名对齐保留，样式渲染目前不区分来源
+     * @param ruleName   发送端的规则名；节点平面不携带该键，传空串时按配置里的最后一条规则渲染
+     *                   （与 {@code Forward} 收到未知规则名时的行为一致）
+     * @return 渲染并灰化后的整行组件；调用方回退旧样式时使用 {@code null}
+     */
+    public static IChatComponent renderNodeMessage(String senderName, String text, String srv,
+        String world, String worldId, String worldDim, String voltage,
+        String team, String teamColor, String teamSource, String ruleName) {
+        if (senderName == null || senderName.isEmpty()) return null;
+        try {
+            ChatFormat.Ctx ctx = new ChatFormat.Ctx();
+            ctx.player = senderName;
+            ctx.world = world == null ? "" : world;
+            ctx.worldId = worldId == null ? "" : worldId;
+            ctx.worldDim = worldDim == null ? "" : worldDim;
+            ctx.voltage = voltage == null ? "" : voltage;
+            ctx.server = srv == null ? "" : srv;
+            ctx.message = ChatFormat.sanitize(text);
+            ctx.keepClick = Config.relayKeepClick;
+            ctx.team = team == null ? "" : team;
+            ctx.teamColor = teamColor == null || teamColor.isEmpty() ? TeamInfo.DEFAULT_COLOR : teamColor;
+            return renderRemote(ctx, ruleName == null ? "" : ruleName);
+        } catch (Throwable t) {
+            // 渲染失败不能让远端消息消失：调用方据此回退到固定前缀的纯文本
+            if (Config.debug) HorizonChat.LOG.warn("[跨服] 节点渲染桥失败，调用方回退旧样式", t);
+            return null;
+        }
     }
 
     /**

@@ -26,6 +26,7 @@ mkdir -p "$OUT/classes"
   "$REPO/src/main/java/com/dsmnh/mobile/chat/chat/McText.java" \
   "$REPO/src/main/java/com/dsmnh/mobile/chat/chat/NameFile.java" \
   "$REPO/src/main/java/com/dsmnh/mobile/chat/chat/WorldNames.java" \
+  "$REPO/src/main/java/com/dsmnh/mobile/chat/chat/VoltageInfo.java" \
   "$REPO/src/main/java/com/dsmnh/mobile/chat/chat/DimResolver.java" \
   $(find "$HERE/src" -name '*.java' | sort)
 

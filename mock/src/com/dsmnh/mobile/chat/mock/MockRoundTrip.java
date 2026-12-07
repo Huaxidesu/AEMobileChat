@@ -4,6 +4,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+
+import net.minecraft.entity.player.EntityPlayerMP;
 
 import com.dsmnh.mobile.chat.chat.DimResolver;
 import com.dsmnh.mobile.chat.chat.WorldNames;
@@ -108,6 +111,67 @@ public final class MockRoundTrip {
             RelayMessage.publicMessage(uuid, text, srv, "TeamApp01", "9", RelayMessage.TEAM_OFFICIAL)
                 .toJson().contains("\"teamSource\":\"official\""));
 
+        // 1.6.7 尾部追加：世界显示名、维度与电压，各自「非空才写」，与队伍尾部互不影响
+        Map<String, String> rendered = RelayMessage.publicMessage(uuid, text, srv,
+            "TeamApp01", "9", RelayMessage.TEAM_OFFICIAL, "华溪主城", "-1", "HV").params();
+        check("1.6.7 载荷追加 world", "华溪主城".equals(rendered.get("world")));
+        check("1.6.7 载荷追加 dim", "-1".equals(rendered.get("dim")));
+        check("1.6.7 载荷追加 voltage", "HV".equals(rendered.get("voltage")));
+        check("1.6.7 七键载荷尾部追加后为 10 键", rendered.size() == 10);
+        check("1.6.7 尾部键序为 team,teamColor,teamSource,world,dim,voltage",
+            "[team, teamColor, teamSource, world, dim, voltage]".equals(
+                new ArrayList<String>(rendered.keySet()).subList(4, 10).toString()));
+        check("1.6.7 三键缺省时四/六/七键形态不变",
+            message.params().size() == 4 && tagged.size() == 6 && sourced.size() == 7);
+        check("1.6.7 三键缺省时载荷不含 world/dim/voltage",
+            !message.params().containsKey("world") && !message.params().containsKey("dim")
+                && !message.params().containsKey("voltage") && !sourced.containsKey("world"));
+        check("无队伍也带跨服渲染信息",
+            RelayMessage.publicMessage(uuid, text, srv, "", "", "", "华溪主城", "0", "LV")
+                .params().size() == 7);
+
+        // 清洗与上限：与后端 §4.5 的清洗规则对齐，超界值不进入载荷
+        StringBuilder longWorld = new StringBuilder();
+        for (int i = 0; i < 40; i++) longWorld.append('W');
+        RelayMessage trimmed = RelayMessage.publicMessage(uuid, text, srv, "", "", "",
+            longWorld.toString(), "minecraft:overworld", "VVVVVVVVVVVVVVVVVVVV");
+        check("世界名按 32 字符截断", trimmed.world().length() == 32);
+        check("含冒号的维度整值丢弃", trimmed.dim().isEmpty() && !trimmed.params().containsKey("dim"));
+        check("电压档位按 16 字符截断", trimmed.voltage().length() == 16);
+        // 世界名允许带颜色码：& 形式原样保留（接收端按样式解析），§ 形式只去掉 § 字符，
+        // 与后端的清洗规则一致（只剩颜色字母），避免载荷与事件里的值不同
+        check("世界名的 & 颜色码原样保留",
+            "&c华溪主城".equals(RelayMessage.publicMessage(uuid, text, srv, "", "", "", "&c华溪主城", "0", "")
+                .world()));
+        check("世界名的 § 被裁除",
+            "a主世界".equals(RelayMessage.publicMessage(uuid, text, srv, "", "", "", "\u00a7a主世界", "0", "")
+                .world()));
+        check("电压档位的 § 写成 &",
+            "&eHV".equals(RelayMessage.publicMessage(uuid, text, srv, "", "", "", "", "", "\u00a7eHV").voltage()));
+        check("1.6.7 JSON 含 world/dim/voltage",
+            RelayMessage.publicMessage(uuid, text, srv, "", "", "", "华溪主城", "-1", "&eHV").toJson()
+                .contains("\"world\":\"华溪主城\"")
+                && RelayMessage.publicMessage(uuid, text, srv, "", "", "", "华溪主城", "-1", "&eHV").toJson()
+                .contains("\"dim\":\"-1\"")
+                && RelayMessage.publicMessage(uuid, text, srv, "", "", "", "华溪主城", "-1", "&eHV").toJson()
+                .contains("\"voltage\":\"&eHV\""));
+        check("三键缺省时 JSON 不含 world",
+            !RelayMessage.publicMessage(uuid, text, srv, "TeamApp01", "9").toJson().contains("\"world\":")
+                && !RelayMessage.publicMessage(uuid, text, srv, "TeamApp01", "9")
+                    .toJson().contains("\"voltage\":"));
+
+        // 生产取值路径：世界显示名与维度取自发送者，电压取不到时该键不出现
+        EntityPlayerMP player = new EntityPlayerMP("Bot_1", UUID.fromString(uuid));
+        player.dimension = 0;
+        Map<String, String> facts = HorizonNodeChatSink.withFacts(
+            RelayMessage.publicMessage(uuid, text, srv), player).params();
+        check("withFacts 补上世界显示名（内置维度表）", "主世界".equals(facts.get("world")));
+        check("withFacts 补上维度", "0".equals(facts.get("dim")));
+        check("withFacts 无电压时不写该键（mock 无 BetterQuesting）", !facts.containsKey("voltage"));
+        check("withFacts 补齐后载荷为 6 键", facts.size() == 6);
+        check("withFacts 玩家为空时原样返回",
+            HorizonNodeChatSink.withFacts(RelayMessage.publicMessage(uuid, text, srv), null).params().size() == 4);
+
         check("后端接受一条 relay", backend.relayCount == 1);
         ChatEvent event = backend.lastEvent;
         check("后端产出 chat 流 msg 事件", event != null && "msg".equals(event.k));
@@ -142,6 +206,20 @@ public final class MockRoundTrip {
         check("过长文本按 500 上限截断", RelayMessage.publicMessage(uuid, longText.toString(), srv).text().length() == 500);
         String quoted = RelayMessage.publicMessage(uuid, "say \"hi\" \\ ok", srv).toJson();
         check("JSON 转义引号与反斜杠", quoted.contains("\\\"hi\\\"") && quoted.contains("\\\\ ok"));
+
+        // 向后兼容：三键缺省与带三键的载荷走同一条投递路径
+        String legacyText = "旧端载荷";
+        try {
+            sink.deliver(RelayMessage.publicMessage(uuid, legacyText, srv), null);
+            sink.deliver(HorizonNodeChatSink.withFacts(
+                RelayMessage.publicMessage(uuid, "带渲染信息", srv), player), null);
+            pass("三键缺省与带三键的载荷均可投递");
+        } catch (Exception e) {
+            fail("载荷投递抛异常: " + e);
+        }
+        check("投递次数累计 3 次", plane.calls == 3);
+        String lastLine = other.displayed.isEmpty() ? "" : other.displayed.get(other.displayed.size() - 1);
+        check("带三键的载荷照常到达另一子服", lastLine.contains("带渲染信息") && lastLine.contains(srv));
 
         // 反射类存在性检查：mock 类路径下无 HorizonModServer，应触发回退判定
         check("未安装 HorizonModServer 时类存在性检查为假", !HorizonNodeChatSink.present());
