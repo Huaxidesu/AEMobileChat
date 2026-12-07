@@ -292,6 +292,67 @@ public final class WorldNames {
         return NameFile.toInt(text);
     }
 
+    // ------------------------------------------------------ 传送用的反查（只读）
+
+    /**
+     * 内置维度名（按 dimid）的只读副本。
+     *
+     * <p>给传送命令做名字反查用。返回副本而不是原表，避免调用方无意改动内置表 ——
+     * 这张表是「没配置世界名时的兜底显示名」，被改了会影响所有聊天行的显示。
+     */
+    public static Map<Integer, String> builtinByDim() {
+        return new HashMap<Integer, String>(BY_DIM);
+    }
+
+    /**
+     * provider 英文名（小写）→ 中文名的只读副本。
+     *
+     * <p>只在维度已加载、拿得到 provider 名时才用得上，见 {@code DimResolver}。
+     */
+    public static Map<String, String> builtinByProvider() {
+        return new HashMap<String, String>(BY_PROVIDER);
+    }
+
+    /**
+     * 已加载世界的 provider 名（小写）→ 维度 ID。
+     *
+     * <p><b>只遍历已加载的维度，不加载任何世界</b>：解析一个名字不应该把整张世界表
+     * 拉进内存。未加载的维度仍可用 ID 或 {@code dimN} 传过去。
+     */
+    public static Map<String, Integer> loadedProviderIndex() {
+        Map<String, Integer> out = new HashMap<String, Integer>();
+        try {
+            for (net.minecraft.world.WorldServer world : loadedWorlds()) {
+                if (world == null || world.provider == null) continue;
+                String name = world.provider.getDimensionName();
+                if (name == null) continue;
+                String key = name.trim().toLowerCase(Locale.ROOT);
+                if (key.isEmpty()) continue;
+                if (!out.containsKey(key)) out.put(key, Integer.valueOf(world.provider.dimensionId));
+            }
+        } catch (Throwable ignored) {
+            // 拿不到世界列表时退化为「只支持 ID 与内置名」
+        }
+        return out;
+    }
+
+    /** 当前已加载的 WorldServer 列表；取不到时返回空数组。 */
+    private static java.util.List<net.minecraft.world.WorldServer> loadedWorlds() {
+        java.util.List<net.minecraft.world.WorldServer> out =
+            new java.util.ArrayList<net.minecraft.world.WorldServer>();
+        try {
+            Integer[] ids = net.minecraftforge.common.DimensionManager.getIDs();
+            if (ids == null) return out;
+            for (Integer id : ids) {
+                if (id == null) continue;
+                net.minecraft.world.WorldServer world =
+                    net.minecraftforge.common.DimensionManager.getWorld(id.intValue());
+                if (world != null) out.add(world);
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
     /** 供调试用：当前世界名的小写化比对 */
     static String lower(String s) {
         return s == null ? "" : s.toLowerCase(Locale.ROOT);

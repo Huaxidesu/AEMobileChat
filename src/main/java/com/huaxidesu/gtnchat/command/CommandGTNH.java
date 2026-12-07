@@ -19,6 +19,8 @@ import com.huaxidesu.gtnchat.Tags;
 import com.huaxidesu.gtnchat.bridge.MobileBridge;
 import com.huaxidesu.gtnchat.chat.ChatFormat;
 import com.huaxidesu.gtnchat.chat.ChatHeads;
+import com.huaxidesu.gtnchat.chat.DimResolver;
+import com.huaxidesu.gtnchat.chat.DimensionTeleporter;
 import com.huaxidesu.gtnchat.chat.McText;
 import com.huaxidesu.gtnchat.chat.TeamInfo;
 import com.huaxidesu.gtnchat.chat.VoltageInfo;
@@ -42,7 +44,7 @@ public class CommandGTNH implements ICommand {
 
     @Override
     public String getCommandUsage(ICommandSender sender) {
-        return "/gtchat reload | version | status | world | home | test <chat|achievement|relay|nei|item> ...";
+        return "/gtchat reload | version | status | world | home | test ... ｜ 传送：/gtchat <维度> 或 /gtchat <玩家> <维度>";
     }
 
     @Override
@@ -99,7 +101,109 @@ public class CommandGTNH implements ICommand {
             test(sender, args);
             return;
         }
+        // 兜底：/gtchat <维度> 与 /gtchat <玩家> <维度>（可带显式 tp 前缀）。
+        // 放在最后，保证不会抢走上面的子命令。
+        if (tp(sender, args)) return;
         reply(sender, getCommandUsage(sender));
+    }
+
+    /**
+     * 传送：{@code /gtchat [tp] <维度>} 把自己送过去，{@code /gtchat [tp] <玩家> <维度>} 送别人。
+     *
+     * <p>返回 {@code false} 表示「这不是一条传送命令」，交给调用方回显用法；
+     * 返回 {@code true} 表示已经处理（无论成功还是失败都会回显原因）。
+     *
+     * <p>参数个数决定语义，不做「先当玩家名试、再当维度名试」的回退：
+     * 那会让「玩家名恰好和维度名重名」变成隐式行为，排查时极难看出走了哪条分支。
+     */
+    private boolean tp(ICommandSender sender, String[] args) {
+        String[] rest = args;
+        // 显式 tp 前缀：剥掉后与无前缀形式走同一条逻辑
+        if (args.length > 0 && "tp".equals(args[0].toLowerCase())) {
+            rest = Arrays.copyOfRange(args, 1, args.length);
+        }
+        if (rest.length == 0 || rest.length > 2) return false;
+
+        // 单参数：只有自传才合法；控制台没有「自己」可言
+        if (rest.length == 1) {
+            EntityPlayerMP self = asPlayer(sender);
+            if (self == null) {
+                reply(sender, "控制台请指定玩家名：/gtchat <玩家> <维度>");
+                return true;
+            }
+            DimResolver.Result dim = DimResolver.resolve(rest[0]);
+            if (!dim.ok()) {
+                reply(sender, "传送失败：" + dim.error);
+                reply(sender, "可用名字：" + joinShort(DimResolver.candidates(), 12)
+                    + "，或直接写维度 ID（如 1、dim1）");
+                return true;
+            }
+            return doTeleport(sender, self, dim);
+        }
+
+        // 双参数：<玩家> <维度>
+        EntityPlayerMP target = MinecraftServer.getServer() == null ? null
+            : MinecraftServer.getServer().getConfigurationManager().func_152612_a(rest[0]);
+        if (target == null) {
+            reply(sender, "玩家不在线：" + rest[0]);
+            return true;
+        }
+        DimResolver.Result dim = DimResolver.resolve(rest[1]);
+        if (!dim.ok()) {
+            reply(sender, "传送失败：" + dim.error);
+            reply(sender, "可用名字：" + joinShort(DimResolver.candidates(), 12)
+                + "，或直接写维度 ID（如 1、dim1）");
+            return true;
+        }
+        return doTeleport(sender, target, dim);
+    }
+
+    /** 执行一次传送并把结果分别回显给执行者与目标玩家。 */
+    private boolean doTeleport(ICommandSender sender, EntityPlayerMP target,
+        DimResolver.Result dim) {
+        DimensionTeleporter.Result r = DimensionTeleporter.teleport(target, dim.dim);
+        if (!r.ok) {
+            reply(sender, "传送失败：" + r.message);
+            return true;
+        }
+        String where = "维度 " + r.dim + " 出生点 " + r.x + "," + r.y + "," + r.z;
+        boolean self = sender instanceof EntityPlayerMP && sender == target;
+        reply(sender, (self ? "已传送到 " : "已把 " + target.getCommandSenderName() + " 传送到 ") + where
+            + "（按「" + dim.matchedBy + "」解析）");
+        if (!self) {
+            IChatComponent note = McText.of("&7[GTNHChat] &e你被管理员传送到了 &f" + where);
+            target.addChatMessage(note);
+        }
+        return true;
+    }
+
+    /** 在线玩家名，供传送命令的 Tab 补全用；服务端未就绪时返回空表。 */
+    private static List<String> onlineNames() {
+        List<String> out = new ArrayList<String>();
+        try {
+            MinecraftServer server = MinecraftServer.getServer();
+            if (server == null) return out;
+            for (Object o : server.getConfigurationManager().playerEntityList) {
+                if (o instanceof EntityPlayerMP) {
+                    out.add(((EntityPlayerMP) o).getCommandSenderName());
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    /** 把候选列表截断成一行回显，避免刷出一屏。 */
+    private static String joinShort(List<String> items, int max) {        StringBuilder sb = new StringBuilder();
+        int n = 0;
+        for (String s : items) {
+            if (n++ >= max) {
+                sb.append(" …");
+                break;
+            }
+            if (sb.length() > 0) sb.append("、");
+            sb.append(s);
+        }
+        return sb.toString();
     }
 
     /**
@@ -411,8 +515,11 @@ public class CommandGTNH implements ICommand {
             voltage(sender, args.length > 2 ? join(args, 2) : null);
             return;
         }
-        if ("broadcast".equals(kind)) {
-            String text = join(args, 2);
+        if ("dim".equals(kind)) {
+            dimSelfTest(sender, args.length > 2 ? join(args, 2) : null);
+            return;
+        }
+        if ("broadcast".equals(kind)) {            String text = join(args, 2);
             if (text.isEmpty()) {
                 reply(sender, "用法：/gtchat test broadcast <播报正文>");
                 reply(sender, "当前前缀表 " + Config.broadcastLocalPrefixes.size() + " 条："
@@ -425,6 +532,67 @@ public class CommandGTNH implements ICommand {
             return;
         }
         reply(sender, "未知的测试类型: " + kind);
+    }
+
+    /**
+     * {@code /gtchat test dim [输入]}：核对维度名解析。
+     *
+     * <p>不带参数时跑一整张固定用例表（含你要求的那几种写法），带参数时只解析那一个输入。
+     * 解析依赖 Minecraft 的类，纯 JVM 单测跑不了，所以在服务端内做同源验证 ——
+     * 这也是之前「测试路径与生产路径不同源」那条教训的延续。
+     */
+    private void dimSelfTest(ICommandSender sender, String only) {
+        if (only != null && !only.trim().isEmpty()) {
+            DimResolver.Result r = DimResolver.resolve(only);
+            reply(sender, "输入 [" + only + "] → " + (r.ok()
+                ? ("维度 " + r.dim + "（按 " + r.matchedBy + " 解析）")
+                : r.error));
+            return;
+        }
+        // 已注册但未加载的维度：这正是「按需加载」要验证的对象
+        StringBuilder idle = new StringBuilder();
+        int idleCount = 0;
+        try {
+            Integer[] ids = net.minecraftforge.common.DimensionManager.getIDs();
+            if (ids != null) {
+                for (Integer id : ids) {
+                    if (id == null) continue;
+                    if (net.minecraftforge.common.DimensionManager.getWorld(id.intValue()) != null) continue;
+                    idleCount++;
+                    if (idle.length() < 200) {
+                        if (idle.length() > 0) idle.append(',');
+                        idle.append(id);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            idle.append("查询失败:").append(t);
+        }
+        reply(sender, "已注册但未加载的维度 " + idleCount + " 个：" + idle);
+        reply(sender, "已加载 " + WorldNames.loadedProviderIndex().size() + " 个维度名可反查");
+
+        String[] cases = {
+            "1", "DIM1", "dim1", "末地", "&c末地", "§c末地", "末地 ", "下界", "-1", "world", "0"
+        };
+        int ok = 0;
+        int expectDim1 = 0;
+        StringBuilder sb = new StringBuilder();
+        for (String c : cases) {
+            DimResolver.Result r = DimResolver.resolve(c);
+            if (r.ok()) ok++;
+            if (r.ok() && r.dim == 1) expectDim1++;
+            if (sb.length() > 0) sb.append(" | ");
+            sb.append(c).append("→").append(r.ok() ? String.valueOf(r.dim) : "✗");
+        }
+        reply(sender, "解析用例：" + sb);
+        reply(sender, "成功 " + ok + "/" + cases.length + "，其中解析到维度 1 的有 " + expectDim1 + " 个"
+            + "（期望：1/ DIM1/ dim1/ 末地/ &c末地/ §c末地/ 末地(带空格) 共 7 个）");
+        reply(sender, "非法输入应报错：");
+        for (String bad : new String[] { "不存在的世界", "", "dimx", "1.5" }) {
+            DimResolver.Result r = DimResolver.resolve(bad);
+            reply(sender, "  [" + bad + "] → " + (r.ok() ? ("误判为维度 " + r.dim) : r.error));
+        }
+        reply(sender, "候选：" + joinShort(DimResolver.candidates(), 20));
     }
 
     /**
@@ -699,20 +867,41 @@ public class CommandGTNH implements ICommand {
     @SuppressWarnings("rawtypes")
     public List addTabCompletionOptions(ICommandSender sender, String[] args) {
         if (args.length == 1) {
+            String head = args[0].toLowerCase();
             List<String> out = new ArrayList<String>();
+            // 子命令与传送关键字在前，维度名在后：输入前缀匹配时优先给出子命令
             for (String s : SUB) {
-                if (s.startsWith(args[0].toLowerCase())) out.add(s);
+                if (s.startsWith(head)) out.add(s);
+            }
+            if ("tp".startsWith(head)) out.add("tp");
+            for (String name : DimResolver.candidates()) {
+                if (name.toLowerCase().startsWith(head) && !out.contains(name)) out.add(name);
             }
             return out;
         }
         if (args.length == 2 && "test".equalsIgnoreCase(args[0])) {
-            return Arrays.asList("chat", "json", "bench", "achievement", "relay", "relayjson", "nei", "neiguard", "item", "voltage", "broadcast", "team", "app");
+            return Arrays.asList("chat", "json", "bench", "achievement", "relay", "relayjson", "nei", "neiguard", "item", "voltage", "broadcast", "dim", "team", "app");
         }
         if (args.length == 2 && "world".equalsIgnoreCase(args[0])) {
             return Arrays.asList("list", "set", "remove", "here");
         }
         if (args.length == 2 && "home".equalsIgnoreCase(args[0])) {
             return Arrays.asList("list", "set", "remove", "here");
+        }
+        // 传送：第二个参数既可能是玩家名，也可能是维度名，两者都给
+        if (args.length == 2) {
+            List<String> out = new ArrayList<String>(onlineNames());
+            for (String name : DimResolver.candidates()) {
+                if (!out.contains(name)) out.add(name);
+            }
+            return out;
+        }
+        // /gtchat <玩家> <维度> 的第三个参数
+        if (args.length == 3 && "tp".equalsIgnoreCase(args[0])) {
+            return DimResolver.candidates();
+        }
+        if (args.length == 3) {
+            return DimResolver.candidates();
         }
         return null;
     }

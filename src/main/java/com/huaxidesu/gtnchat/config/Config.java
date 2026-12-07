@@ -98,6 +98,17 @@ public final class Config {
      */
     public static List<String> broadcastLocalPrefixes = new ArrayList<String>(BROADCAST_LOCAL_PREFIXES_DEFAULT);
 
+    /**
+     * 传送时允许加载尚未加载的维度。
+     *
+     * <p>这是 {@code /gtchat <维度>} 能传到「从没去过的世界」的前提：原版
+     * {@code worldServerForDimension} 在目标世界不在内存里时会把它加载进来。
+     * 关掉后本模组只允许传送到已加载的维度，未加载的直接拒绝并回显。
+     */
+    public static boolean teleportLoadDimension = true;
+    /** 出生点被占时向上找空位的最大格数；0 表示不做安全检查 */
+    public static int teleportSpawnSearch = 16;
+
     /** 玩家升入新电压档时的全服播报 */
     public static boolean voltageAnnounce = true;
     /** 电压播报的文案，{@code {player}} 与 {@code {voltage}} 会被替换 */
@@ -212,6 +223,13 @@ public final class Config {
             neiEnabled = bool(nei.get("enabled"), neiEnabled);
             neiLayout = str(nei.get("layout"), neiLayout);
             neiMaxShareBytes = shareBytes(nei.get("max-share-bytes"), neiMaxShareBytes);
+
+            Map<String, Object> tp = map(root.get("teleport"));
+            teleportLoadDimension = bool(tp.get("load-dimension"), teleportLoadDimension);
+            teleportSpawnSearch = num(tp.get("spawn-search"), teleportSpawnSearch);
+            // 往负数或过大的值走都会让「向上找落脚点」变成主线程上的长循环
+            if (teleportSpawnSearch < 0) teleportSpawnSearch = 0;
+            if (teleportSpawnSearch > 64) teleportSpawnSearch = 64;
 
             debug = bool(root.get("debug"), debug);
 
