@@ -98,6 +98,11 @@ public final class ChatFormat {
         RULE_CACHE.clear();
     }
 
+    /** 玩家退出时清掉他的规则缓存，避免同名换人后短暂沿用旧规则。 */
+    public static void clearRuleCache(UUID playerId) {
+        if (playerId != null) RULE_CACHE.remove(playerId);
+    }
+
     /** 渲染上下文。跨服消息没有在线玩家对象，只能用名字和世界名。 */
     public static final class Ctx {
 
@@ -236,21 +241,30 @@ public final class ChatFormat {
     /** 指定灰度的重载，供「来源服深灰、正文浅灰」这类分级使用。 */
     public static IChatComponent grayOut(IChatComponent node, EnumChatFormatting gray) {
         if (node == null) return null;
-        IChatComponent copy = node.createCopy();
-        paint(copy, gray == null ? EnumChatFormatting.GRAY : gray);
-        return copy;
+        return paintCopy(node, gray == null ? EnumChatFormatting.GRAY : gray);
     }
 
-    /** 递归压平正文链的颜色。{@code createCopy} 已复制整棵子树，这里只覆盖颜色位。 */
-    private static void paint(IChatComponent node, EnumChatFormatting color) {
-        if (node == null) return;
-        ChatStyle style = node.getChatStyle();
-        style = style == null ? new ChatStyle() : style.createShallowCopy();
+    /**
+     * 递归复制正文链并覆盖颜色。颜色码现在写在文本里，因此 {@code ChatComponentText} 要重建；
+     * 其它组件保留原类型与数据，只清掉复制出来的旧子树。悬停/点击样式随样式浅拷贝保留，
+     * 悬停事件里的组件树不会被遍历。
+     */
+    private static IChatComponent paintCopy(IChatComponent node, EnumChatFormatting color) {
+        ChatStyle style = node.getChatStyle() == null ? new ChatStyle() : node.getChatStyle().createShallowCopy();
         style.setColor(color);
-        node.setChatStyle(style);
-        for (Object child : node.getSiblings()) {
-            if (child instanceof IChatComponent) paint((IChatComponent) child, color);
+        IChatComponent copy;
+        if (node instanceof ChatComponentText) {
+            copy = new ChatComponentText(McText.recolor(((ChatComponentText) node).getUnformattedTextForChat(), color));
+            copy.setChatStyle(style);
+        } else {
+            copy = node.createCopy();
+            copy.setChatStyle(style);
+            copy.getSiblings().clear();
         }
+        for (Object child : node.getSiblings()) {
+            if (child instanceof IChatComponent) copy.appendSibling(paintCopy((IChatComponent) child, color));
+        }
+        return copy;
     }
 
     /**
@@ -316,6 +330,8 @@ public final class ChatFormat {
     /** 把布局切成片段：字面量、占位符、样式引用。只在配置变化后做一次。 */
     private static Layout compile(String layout) {
         if (layout.isEmpty()) return Layout.EMPTY;
+        // reload 可能随时整体替换快照；局部变量保证一份布局只认同一版样式表。
+        Map<String, Style> styles = Config.styles;
         List<Token> tokens = new ArrayList<Token>();
         StringBuilder literal = new StringBuilder();
         int i = 0;
@@ -328,14 +344,14 @@ public final class ChatFormat {
             }
             if (open > i) literal.append(layout, i, open);
             String key = layout.substring(open + 1, close);
-            if ("message".equals(key) || "item".equals(key) || Config.styles.containsKey(key) || isBuiltin(key)) {
+            if ("message".equals(key) || "item".equals(key) || styles.containsKey(key) || isBuiltin(key)) {
                 flushLiteral(tokens, literal);
                 if ("message".equals(key)) {
                     tokens.add(new Token(T_MESSAGE, null, null));
                 } else if ("item".equals(key)) {
                     tokens.add(new Token(T_ITEM, null, null));
-                } else if (Config.styles.containsKey(key)) {
-                    tokens.add(new Token(T_STYLE, null, Config.styles.get(key)));
+                } else if (styles.containsKey(key)) {
+                    tokens.add(new Token(T_STYLE, null, styles.get(key)));
                 } else {
                     tokens.add(new Token(T_BUILTIN, key, null));
                 }

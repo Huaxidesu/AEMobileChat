@@ -33,7 +33,7 @@ import com.huaxidesu.gtnchat.config.Config;
  * 那个插件下线后 alias 文件不再存在（Thermos 上本来也会被重写成空），
  * 因此名字改由本模组自己保存。
  *
- * <p>线程：{@link #reloadIfChanged()} 在主线程每 tick 调一次（只 stat mtime），
+ * <p>线程：{@link #reloadIfChanged()} 由主线程驱动，每 100 tick 检查一次文件时间戳，
  * {@link #display} 只读内存，网络线程渲染聊天时可以直接用。
  */
 public final class WorldNames {
@@ -123,8 +123,7 @@ public final class WorldNames {
         }
         WORLDS.createIfMissing();
         HOMES.createIfMissing();
-        WORLDS.reload();
-        HOMES.reload();
+        reload();
         GTNHChat.LOG.info("世界名: " + WORLDS.count() + " 条，家园名: " + HOMES.count()
             + " 条，文件 " + WORLDS.filePath());
     }
@@ -281,8 +280,20 @@ public final class WorldNames {
         return e != null ? e : HOMES.lastError;
     }
 
-    /** 文件变了才重新解析（每 tick stat 一次，成本可忽略） */
+    private static final int POLL_TICKS = 100;
+    private static int ticks;
+
+    /** 管理员明确要求重读时，不依赖文件系统时间戳的精度。 */
+    public static void reload() {
+        ticks = 0;
+        WORLDS.reload();
+        HOMES.reload();
+    }
+
+    /** 在主线程轮询；未到检查周期时不访问文件系统。 */
     public static void reloadIfChanged() {
+        if (++ticks < POLL_TICKS) return;
+        ticks = 0;
         WORLDS.reloadIfChanged();
         HOMES.reloadIfChanged();
     }

@@ -100,8 +100,10 @@ public final class ChatNet {
         public void onPacket(FMLNetworkEvent.ServerCustomPacketEvent event) {
             try {
                 byte[] bytes = new byte[event.packet.payload().readableBytes()];
-                event.packet.payload().getBytes(0, bytes);
-                ChatRelay.handle(bytes, playerOf(event.manager));
+                event.packet.payload().getBytes(event.packet.payload().readerIndex(), bytes);
+                // 代理转发的帧不带 sender；只有客户端上报需要按连接反查玩家，
+                // 普通聊天/播报不必每次遍历在线列表。
+                ChatRelay.handle(bytes, needsSender(bytes) ? playerOf(event.manager) : null);
             } catch (Throwable t) {
                 if (com.huaxidesu.gtnchat.config.Config.debug) GTNHChat.LOG.warn("处理网络帧失败", t);
             }
@@ -135,36 +137,51 @@ public final class ChatNet {
         public void onPacket(FMLNetworkEvent.ServerCustomPacketEvent event) {
             try {
                 ByteBuf payload = event.packet.payload();
-                if (payload == null) return;
-                DataInputStream in = new DataInputStream(
-                    new ByteArrayInputStream(bytesOf(payload)));
-                String subChannel = in.readUTF();
-                if (!Config.relayChannel.equals(subChannel)) return;
-                int len = in.readUnsignedShort();
-                byte[] frame = new byte[len];
-                in.readFully(frame);
-                ChatRelay.handle(frame, playerOf(event.manager));
+                byte[] frame = readProxyFrame(payload, Config.relayChannel);
+                if (frame == null) return;
+                ChatRelay.handle(frame, null);
             } catch (Throwable t) {
                 if (Config.debug) GTNHChat.LOG.warn("处理代理转发帧失败", t);
             }
         }
+    }
 
-        private static byte[] bytesOf(ByteBuf buf) {
-            byte[] bytes = new byte[buf.readableBytes()];
-            buf.getBytes(0, bytes);
-            return bytes;
-        }
-
-        private static EntityPlayerMP playerOf(NetworkManager manager) {
-            MinecraftServer server = MinecraftServer.getServer();
-            if (server == null || manager == null) return null;
-            for (Object o : server.getConfigurationManager().playerEntityList) {
-                if (!(o instanceof EntityPlayerMP)) continue;
-                EntityPlayerMP p = (EntityPlayerMP) o;
-                if (p.playerNetServerHandler != null && p.playerNetServerHandler.netManager == manager) return p;
-            }
+    /**
+     * 从 {@code BungeeCord} 通道的载荷里取出本模组子通道的帧；别的子通道返回 {@code null}。
+     *
+     * <p>只在 {@link ByteBuf} 上读子通道名与长度，之后才复制帧本身。原实现先把整个载荷
+     * 复制成数组，等于为每个 Connect / PlayerList 类消息也多付一次分配。读取位置无论成功失败
+     * 都恢复，避免影响同一事件上后续的处理器。
+     */
+    static byte[] readProxyFrame(ByteBuf payload, String channel) {
+        if (payload == null || channel == null) return null;
+        final int start = payload.readerIndex();
+        try {
+            if (payload.readableBytes() < 2) return null;
+            int nameLength = payload.readUnsignedShort();
+            if (nameLength > payload.readableBytes()) return null;
+            byte[] name = new byte[nameLength + 2];
+            name[0] = (byte) (nameLength >>> 8);
+            name[1] = (byte) nameLength;
+            payload.readBytes(name, 2, nameLength);
+            String subChannel = new DataInputStream(new ByteArrayInputStream(name)).readUTF();
+            if (!channel.equals(subChannel)) return null;
+            if (payload.readableBytes() < 2) return null;
+            int length = payload.readUnsignedShort();
+            if (length > payload.readableBytes()) return null;
+            byte[] frame = new byte[length];
+            payload.readBytes(frame);
+            return frame;
+        } catch (Throwable t) {
             return null;
+        } finally {
+            payload.readerIndex(start);
         }
+    }
+
+    /** 这个帧是否需要按连接反查发送者：只有客户端自己的上报需要。 */
+    static boolean needsSender(byte[] data) {
+        return data != null && data.length >= 6 && ChatRelay.requiresPlayer(data[5]);
     }
 
     /** 客户端收到的帧：只有握手。 */
@@ -174,7 +191,7 @@ public final class ChatNet {
         public void onPacket(FMLNetworkEvent.ClientCustomPacketEvent event) {
             try {
                 byte[] bytes = new byte[event.packet.payload().readableBytes()];
-                event.packet.payload().getBytes(0, bytes);
+                event.packet.payload().getBytes(event.packet.payload().readerIndex(), bytes);
                 ClientNet.handle(bytes);
             } catch (Throwable ignored) {}
         }

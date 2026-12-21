@@ -81,6 +81,11 @@ public final class TeamInfo {
         CACHE.clear();
     }
 
+    /** 玩家退出时清掉他的队伍缓存。 */
+    public static void clearPlayer(UUID playerId) {
+        if (playerId != null) CACHE.remove(playerId);
+    }
+
     public static boolean available() {
         check();
         return available;

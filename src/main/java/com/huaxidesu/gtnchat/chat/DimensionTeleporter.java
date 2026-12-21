@@ -1,6 +1,9 @@
 package com.huaxidesu.gtnchat.chat;
 
+import java.util.OptionalInt;
+
 import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.world.chunk.Chunk;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.util.ChunkCoordinates;
 import net.minecraft.world.WorldServer;
@@ -89,26 +92,48 @@ public final class DimensionTeleporter {
         }
         if (target == null) return Result.fail("维度 " + dim + " 无法加载", dim);
 
-        ChunkCoordinates spawn = spawnOf(target);
-        int x = spawn.posX;
-        int y = spawn.posY;
-        int z = spawn.posZ;
+        if (target.provider == null || target.provider.dimensionId != dim) {
+            return Result.fail("无法确认目标维度 " + dim, dim);
+        }
 
-        // 出生点所在区块要先在内存里，setPositionAndUpdate 才不会把玩家丢在虚空
+        // 模组维度可能使用独立入口，不能以存档中的其他出生点代替。
+        ChunkCoordinates spawn;
         try {
-            target.getChunkProvider().loadChunk(x >> 4, z >> 4);
-        } catch (Throwable ignored) {
-            // 加载失败不致命，下一步找落脚点时会在原 y 上兜底
+            spawn = target.provider.getSpawnPoint();
+        } catch (Throwable t) {
+            GTNHChat.LOG.warn("[gtnchat] 无法读取维度 " + dim + " 的出生点", t);
+            return Result.fail("读取维度 " + dim + " 的出生点失败", dim);
+        }
+        if (spawn == null) return Result.fail("维度 " + dim + " 未提供出生点", dim);
+        int x = spawn.posX;
+        int z = spawn.posZ;
+        int y = spawn.posY;
+
+        // 即使关闭安全搜索，也必须确认出生点区块已加载且不是占位区块。
+        try {
+            Chunk chunk = target.getChunkProvider().loadChunk(x >> 4, z >> 4);
+            if (chunk == null || !chunk.isChunkLoaded || chunk.isEmpty() || !chunk.isAtLocation(x >> 4, z >> 4)) {
+                return Result.fail("维度 " + dim + " 的出生点区块不可用", dim);
+            }
+        } catch (Throwable t) {
+            GTNHChat.LOG.warn("[gtnchat] 无法加载维度 " + dim + " 的出生点区块", t);
+            return Result.fail("加载维度 " + dim + " 的出生点区块失败", dim);
         }
 
-        int safeY = safeY(target, x, y, z);
-        if (safeY != y) {
-            if (Config.debug) {
-                GTNHChat.LOG.info("[gtnchat] 出生点 " + y + " 不可站立，改到 " + safeY
-                    + "（维度 " + dim + "，" + x + "," + z + "）");
-            }
-            y = safeY;
+        OptionalInt landing;
+        try {
+            landing = LandingHeight.find(y, target::getHeight, Config.teleportSpawnSearch,
+                cy -> canStand(target, x, cy, z));
+        } catch (Throwable t) {
+            GTNHChat.LOG.warn("[gtnchat] 无法检查维度 " + dim + " 的出生点", t);
+            return Result.fail("检查维度 " + dim + " 的出生点失败", dim);
         }
+        if (!landing.isPresent()) return Result.fail("维度 " + dim + " 的出生点附近没有安全落点", dim);
+        if (Config.debug && landing.getAsInt() != y) {
+            GTNHChat.LOG.info("[gtnchat] 出生点 " + y + " 不可站立，改到 " + landing.getAsInt()
+                + "（维度 " + dim + "，" + x + "," + z + "）");
+        }
+        y = landing.getAsInt();
 
         try {
             // 骑乘状态跨维度会留下残留实体，先下车
@@ -130,51 +155,9 @@ public final class DimensionTeleporter {
         return Result.success(dim, x, y, z);
     }
 
-    /**
-     * 维度出生点。
-     *
-     * <p>优先用 provider 提供的出生点：原版实现就是读 {@code worldInfo} 的 spawnX/Y/Z，
-     * 而某些模组维度会覆写这个方法给出自己的入口位置（例如传送门平台）。
-     * provider 抛异常时退回到 {@code worldInfo}，再退回 0,0。
-     */
-    private static ChunkCoordinates spawnOf(WorldServer world) {
-        try {
-            ChunkCoordinates c = world.provider.getSpawnPoint();
-            if (c != null) return c;
-        } catch (Throwable ignored) {}
-        try {
-            net.minecraft.world.storage.WorldInfo info = world.getWorldInfo();
-            if (info != null) {
-                return new ChunkCoordinates(info.getSpawnX(), info.getSpawnY(), info.getSpawnZ());
-            }
-        } catch (Throwable ignored) {}
-        return new ChunkCoordinates(0, 0, 0);
-    }
-
-    /**
-     * 找一个能站住的高度。
-     *
-     * <p>出生点的 y 是存档里记的值，可能因为地形变动落在方块里、也可能悬在高空。
-     * 从给定 y 开始向上找「脚下是固体、脚与头两格是空气」的位置；找不到就原样返回，
-     * 由原版的重力与卡位逻辑处理 —— 宁可落得难看，也不要在这里长循环拖住主线程。
-     *
-     * <p>搜索上限来自 {@code teleport.spawn-search}，为 0 时不做检查。
-     */
-    private static int safeY(WorldServer world, int x, int y, int z) {
-        int limit = Config.teleportSpawnSearch;
-        if (limit <= 0) return y;
-        try {
-            for (int i = 0; i <= limit; i++) {
-                int cy = y + i;
-                if (cy >= world.getHeight() - 1) break;
-                boolean ground = world.getBlock(x, cy - 1, z).isNormalCube();
-                boolean feetFree = world.getBlock(x, cy, z).isAir(world, x, cy, z);
-                boolean headFree = world.getBlock(x, cy + 1, z).isAir(world, x, cy + 1, z);
-                if (ground && feetFree && headFree) return cy;
-            }
-        } catch (Throwable ignored) {
-            // 取方块出错（未加载的区块等）时按原值走
-        }
-        return y;
+    private static boolean canStand(WorldServer world, int x, int y, int z) {
+        return world.getBlock(x, y - 1, z).isNormalCube()
+            && world.getBlock(x, y, z).isAir(world, x, y, z)
+            && world.getBlock(x, y + 1, z).isAir(world, x, y + 1, z);
     }
 }

@@ -5,6 +5,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,10 +33,14 @@ public final class Config {
     public static final int CHAT_HEADS_ON = 1;
     public static final int CHAT_HEADS_OFF = 2;
     public static int chatHeads = CHAT_HEADS_AUTO;
-    public static final List<Rule> rules = new ArrayList<Rule>();
-    public static final Map<String, Style> styles = new LinkedHashMap<String, Style>();
+    /** 同一广播的 S02PacketChat 是否复用已生成的 JSON。缺省值必须独立于字段现值。 */
+    public static final boolean CHAT_JSON_CACHE_DEFAULT = true;
+    public static boolean chatJsonCache = CHAT_JSON_CACHE_DEFAULT;
+    // 聊天渲染可能发生在网络线程；重载时整份替换、不原地 clear，读侧无需加锁。
+    public static volatile List<Rule> rules = Collections.<Rule>emptyList();
+    public static volatile Map<String, Style> styles = Collections.<String, Style>emptyMap();
     /** 旧版本的世界名配置；只在首次启动迁移到世界文件夹时读取一次，不参与显示 */
-    public static final Map<Integer, String> worldNames = new LinkedHashMap<Integer, String>();
+    public static volatile Map<Integer, String> worldNames = Collections.<Integer, String>emptyMap();
 
     public static boolean relayEnabled = true;
     public static String relayChannel = "gtnchat";
@@ -98,16 +103,19 @@ public final class Config {
      */
     public static List<String> broadcastLocalPrefixes = new ArrayList<String>(BROADCAST_LOCAL_PREFIXES_DEFAULT);
 
+    private static final boolean DEFAULT_LOAD_DIMENSION = true;
+    private static final int DEFAULT_SPAWN_SEARCH = 16;
+
     /**
      * 传送时允许加载尚未加载的维度。
      *
-     * <p>这是 {@code /gtchat <维度>} 能传到「从没去过的世界」的前提：原版
+     * <p>这是 {@code /gtchat tpx <维度>} 能传到「从没去过的世界」的前提：原版
      * {@code worldServerForDimension} 在目标世界不在内存里时会把它加载进来。
      * 关掉后本模组只允许传送到已加载的维度，未加载的直接拒绝并回显。
      */
-    public static boolean teleportLoadDimension = true;
-    /** 出生点被占时向上找空位的最大格数；0 表示不做安全检查 */
-    public static int teleportSpawnSearch = 16;
+    public static boolean teleportLoadDimension = DEFAULT_LOAD_DIMENSION;
+    /** 出生点上下各自的最大搜索距离；0 表示不检查方块。 */
+    public static int teleportSpawnSearch = DEFAULT_SPAWN_SEARCH;
 
     /** 玩家升入新电压档时的全服播报 */
     public static boolean voltageAnnounce = true;
@@ -173,8 +181,6 @@ public final class Config {
 
     public static synchronized void reload() {
         lastError = null;
-        // 布局与规则缓存是从配置派生的，重载后必须作废
-        com.huaxidesu.gtnchat.chat.ChatFormat.invalidate();
         try {
             Map<String, Object> root = Yaml.parse(read("config.yml"));
             Map<String, Object> server = map(root.get("server"));
@@ -184,14 +190,20 @@ public final class Config {
             Map<String, Object> chat = map(root.get("chat"));
             maxLength = num(chat.get("max-length"), maxLength);
             chatHeads = headsMode(chat.get("chat-heads"), chatHeads);
-            parseRules(map(chat.get("rules")));
+            chatJsonCache = bool(chat.get("json-cache"), CHAT_JSON_CACHE_DEFAULT);
+            List<Rule> newRules = parseRules(map(chat.get("rules")));
+            if (newRules.isEmpty()) {
+                newRules.add(new Rule("default", "&6[&e{server}&6]{world}{player}&r: {message}", null, -1));
+            }
+            rules = Collections.unmodifiableList(newRules);
 
-            worldNames.clear();
+            Map<Integer, String> newWorldNames = new LinkedHashMap<Integer, String>();
             for (Map.Entry<String, Object> e : map(root.get("world-names")).entrySet()) {
                 try {
-                    worldNames.put(Integer.valueOf(e.getKey().trim()), str(e.getValue(), e.getKey()));
+                    newWorldNames.put(Integer.valueOf(e.getKey().trim()), str(e.getValue(), e.getKey()));
                 } catch (NumberFormatException ignored) {}
             }
+            worldNames = Collections.unmodifiableMap(newWorldNames);
 
             Map<String, Object> relay = map(root.get("relay"));
             relayEnabled = bool(relay.get("enabled"), relayEnabled);
@@ -225,22 +237,21 @@ public final class Config {
             neiMaxShareBytes = shareBytes(nei.get("max-share-bytes"), neiMaxShareBytes);
 
             Map<String, Object> tp = map(root.get("teleport"));
-            teleportLoadDimension = bool(tp.get("load-dimension"), teleportLoadDimension);
-            teleportSpawnSearch = num(tp.get("spawn-search"), teleportSpawnSearch);
-            // 往负数或过大的值走都会让「向上找落脚点」变成主线程上的长循环
-            if (teleportSpawnSearch < 0) teleportSpawnSearch = 0;
+            teleportLoadDimension = bool(tp.get("load-dimension"), DEFAULT_LOAD_DIMENSION);
+            teleportSpawnSearch = num(tp.get("spawn-search"), DEFAULT_SPAWN_SEARCH);
+            // 仅显式配置 0 时停用检查，负数按默认半径处理。
+            if (teleportSpawnSearch < 0) teleportSpawnSearch = DEFAULT_SPAWN_SEARCH;
             if (teleportSpawnSearch > 64) teleportSpawnSearch = 64;
 
             debug = bool(root.get("debug"), debug);
 
-            parseStyles(Yaml.parse(read("style.yml")));
-
-            if (rules.isEmpty()) {
-                rules.add(new Rule("default", "&6[&e{server}&6]{world}{player}&r: {message}", null, -1));
-            }
+            styles = Collections.unmodifiableMap(parseStyles(Yaml.parse(read("style.yml"))));
         } catch (Exception e) {
             lastError = e.toString();
             GTNHChat.LOG.warn("配置加载失败，沿用上一次的值", e);
+        } finally {
+            // 布局与规则缓存是从配置派生的，重载后必须作废。
+            com.huaxidesu.gtnchat.chat.ChatFormat.invalidate();
         }
     }
 
@@ -274,8 +285,8 @@ public final class Config {
         return out;
     }
 
-    private static void parseRules(Map<String, Object> section) {
-        rules.clear();
+    private static List<Rule> parseRules(Map<String, Object> section) {
+        List<Rule> out = new ArrayList<Rule>();
         for (Map.Entry<String, Object> e : section.entrySet()) {
             Map<String, Object> body = map(e.getValue());
             String layout = str(body.get("layout"), null);
@@ -286,12 +297,13 @@ public final class Config {
             String permission = str(body.get("permission"), null);
             if (permission != null && permission.isEmpty()) permission = null;
             int op = body.containsKey("op") ? num(body.get("op"), -1) : -1;
-            rules.add(new Rule(e.getKey(), layout, permission, op));
+            out.add(new Rule(e.getKey(), layout, permission, op));
         }
+        return out;
     }
 
-    private static void parseStyles(Map<String, Object> root) {
-        styles.clear();
+    private static Map<String, Style> parseStyles(Map<String, Object> root) {
+        Map<String, Style> out = new LinkedHashMap<String, Style>();
         for (Map.Entry<String, Object> e : root.entrySet()) {
             Map<String, Object> body = map(e.getValue());
             String text = str(body.get("text"), "");
@@ -304,8 +316,9 @@ public final class Config {
             }
             Map<String, Object> click = map(body.get("click"));
             List<String> finalHover = ensureVoltageHover(e.getKey(), hover);
-            styles.put(e.getKey(), new Style(text, finalHover, str(click.get("action"), ""), str(click.get("value"), "")));
+            out.put(e.getKey(), new Style(text, finalHover, str(click.get("action"), ""), str(click.get("value"), "")));
         }
+        return out;
     }
 
     /**

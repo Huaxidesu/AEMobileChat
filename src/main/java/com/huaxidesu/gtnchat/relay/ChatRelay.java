@@ -4,10 +4,10 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.network.play.server.S3FPacketCustomPayload;
@@ -82,6 +82,11 @@ public final class ChatRelay {
      */
     public static final byte TYPE_BROADCAST = 8;
 
+    /** 这个帧类型是否要用发送者对象（客户端上报走类型先于来源字段的独立分支）。 */
+    public static boolean requiresPlayer(byte type) {
+        return type == TYPE_REPORT || type == TYPE_CLIENT_READY;
+    }
+
     private static final byte[] MAGIC = { 'G', 'T', 'C', '1' };
     /**
      * 跨服单帧上限。
@@ -109,7 +114,7 @@ public final class ChatRelay {
         }
     };
 
-    private static final Map<String, Long> LAST_REPORT = new HashMap<String, Long>();
+    private static final Map<String, Long> LAST_REPORT = new ConcurrentHashMap<String, Long>();
 
     private ChatRelay() {}
 
@@ -171,26 +176,51 @@ public final class ChatRelay {
 
     /** 把一条玩家聊天发给其它服务器。必须在主线程调用。 */
     public static void forwardChat(EntityPlayerMP sender, String message, String ruleName) {
-        if (!Config.relayEnabled) return;
+        if (!Config.relayEnabled || sender == null) return;
+        ChatFormat.Ctx snapshot = new ChatFormat.Ctx();
+        snapshot.player = sender.getCommandSenderName();
+        snapshot.world = ChatFormat.worldName(sender);
+        snapshot.worldId = WorldNames.ofId(sender);
+        snapshot.worldDim = String.valueOf(sender.worldObj.provider.dimensionId);
+        snapshot.voltage = VoltageInfo.label(sender.getUniqueID());
+        TeamInfo.Info team = TeamInfo.of(sender);
+        if (team != null) {
+            snapshot.team = team.name;
+            snapshot.teamDesc = team.desc;
+            snapshot.teamRank = team.rank;
+            snapshot.teamColor = team.color;
+        }
+        forwardChat(sender, message, ruleName, snapshot);
+    }
+
+    /**
+     * 用渲染时已经取好的上下文快照转发玩家聊天。
+     *
+     * <p>本服聊天在 Netty 线程渲染时已经查过世界、队伍与电压；主线程广播时不应再查一遍。
+     * 用同一份快照还能保证跨服帧与本服玩家看到的悬停/队伍色来自同一时刻的数据。
+     * {@code snapshot} 的 {@code player}、{@code world}、{@code team*}、{@code world*} 与
+     * {@code voltage} 必须已填好。
+     */
+    public static void forwardChat(EntityPlayerMP sender, String message, String ruleName, ChatFormat.Ctx snapshot) {
+        if (!Config.relayEnabled || sender == null || snapshot == null) return;
         try {
             Out out = new Out(TYPE_CHAT);
-            out.writeUtf(sender.getCommandSenderName());
-            out.writeUtf(ChatFormat.worldName(sender));
+            out.writeUtf(snapshot.player);
+            out.writeUtf(snapshot.world);
             out.writeUtf(message);
             out.writeUtf(ruleName == null ? "" : ruleName);
             // 团队信息跟在后面：旧版本没有这三个字段，接收端按剩余字节判断
-            TeamInfo.Info team = TeamInfo.of(sender);
-            out.writeUtf(team == null ? "" : team.name);
-            out.writeUtf(team == null ? "" : team.desc);
-            out.writeUtf(team == null ? "" : team.rank);
+            out.writeUtf(snapshot.team);
+            out.writeUtf(snapshot.teamDesc);
+            out.writeUtf(snapshot.teamRank);
             // 队伍颜色是最后加的（1.1.0）：旧接收端读到 EOF 就按缺失处理，不会解析失败
-            out.writeUtf(team == null ? "" : team.color);
+            out.writeUtf(snapshot.teamColor);
             // 1.4.2 追加：世界标识、维度、电压。
             // 悬停里的「维度标识」在跨服消息上一直为空，因为帧里只有世界显示名；
             // 电压是新增字段，接收端拼名字悬停时用。同样只在尾部追加，旧接收端忽略。
-            out.writeUtf(WorldNames.ofId(sender));
-            out.writeUtf(String.valueOf(sender.worldObj.provider.dimensionId));
-            out.writeUtf(VoltageInfo.label(sender.getUniqueID()));
+            out.writeUtf(snapshot.worldId);
+            out.writeUtf(snapshot.worldDim);
+            out.writeUtf(snapshot.voltage);
             send(out, sender);
         } catch (Throwable t) {
             GTNHChat.LOG.warn("跨服聊天发送失败", t);
@@ -428,27 +458,29 @@ public final class ChatRelay {
                 + ": <" + sender + "> " + ChatFormat.sanitize(message));
         }
 
+        // 渲染与灰化都只读配置和字符串，不访问世界状态；在 Netty 线程做完，
+        // 主线程只剩「手机端元数据 + 广播」。原先 ctx 构造与渲染都压在 tick 线程。
+        ChatFormat.Ctx ctx = new ChatFormat.Ctx();
+        ctx.player = sender;
+        ctx.world = world;
+        // 世界标识与维度：悬停里「维度标识」之前一直是空的，就是因为没传这两个字段
+        ctx.worldId = worldId;
+        ctx.worldDim = worldDim;
+        ctx.voltage = voltage;
+        ctx.server = originDisplay;
+        ctx.message = message;
+        ctx.keepClick = Config.relayKeepClick;
+        ctx.team = team;
+        ctx.teamDesc = teamDesc;
+        ctx.teamRank = teamRank;
+        // 队伍颜色必须一起还原，否则跨服消息里的名字会掉回默认青色，
+        // 与本服同一个人在聊天里的颜色对不上 —— 一眼就能看出「这条是从别的服来的」。
+        ctx.teamColor = teamColor;
+        final IChatComponent line = renderRemote(ctx, ruleName);
         MainThread.submit(new Runnable() {
 
             @Override
             public void run() {
-                ChatFormat.Ctx ctx = new ChatFormat.Ctx();
-                ctx.player = sender;
-                ctx.world = world;
-                // 世界标识与维度：悬停里「维度标识」之前一直是空的，就是因为没传这两个字段
-                ctx.worldId = worldId;
-                ctx.worldDim = worldDim;
-                ctx.voltage = voltage;
-                ctx.server = originDisplay;
-                ctx.message = message;
-                ctx.keepClick = Config.relayKeepClick;
-                ctx.team = team;
-                ctx.teamDesc = teamDesc;
-                ctx.teamRank = teamRank;
-                // 队伍颜色必须一起还原，否则跨服消息里的名字会掉回默认青色，
-                // 与本服同一个人在聊天里的颜色对不上 —— 一眼就能看出「这条是从别的服来的」。
-                ctx.teamColor = teamColor;
-                IChatComponent line = renderRemote(ctx, ruleName);
                 // 手机端据此把消息归到玩家气泡，并标注来自哪台服务器。
                 // 传的是灰化后的同一个对象：手机端按对象身份认领这次广播，
                 // 换了对象或原地修改都会让两侧配色对不上。
@@ -671,6 +703,8 @@ public final class ChatRelay {
 
     /** 玩家退出时清除，避免同名重进（离线模式换人）时沿用上一个玩家的状态 */
     public static void clearClientMod(String player) {
+        if (player == null) return;
+        LAST_REPORT.remove(player);
         Clients.remove(player);
     }
 

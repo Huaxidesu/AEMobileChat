@@ -19,6 +19,7 @@ import com.huaxidesu.gtnchat.Tags;
 import com.huaxidesu.gtnchat.bridge.MobileBridge;
 import com.huaxidesu.gtnchat.chat.ChatFormat;
 import com.huaxidesu.gtnchat.chat.ChatHeads;
+import com.huaxidesu.gtnchat.chat.ChatJsonCache;
 import com.huaxidesu.gtnchat.chat.DimResolver;
 import com.huaxidesu.gtnchat.chat.DimensionTeleporter;
 import com.huaxidesu.gtnchat.chat.McText;
@@ -62,6 +63,8 @@ public class CommandGTNH implements ICommand {
         String sub = args[0].toLowerCase();
         if ("reload".equals(sub)) {
             Config.reload();
+            WorldNames.reload();
+            if (WorldNames.lastError() != null) reply(sender, "名称文件重载失败：" + WorldNames.lastError());
             if (Config.lastError == null) {
                 reply(sender, "配置已重载：规则 " + Config.rules.size() + " 条，片段 " + Config.styles.size() + " 个");
             } else {
@@ -80,6 +83,8 @@ public class CommandGTNH implements ICommand {
             reply(sender, "服务端能力: " + Caps.describeServer(ChatRelay.serverCaps()));
             reply(sender, "跨服灰化: " + (Config.relayGrayRemote ? "开（别的子服的玩家聊天整条变灰）" : "关（远端聊天保留原配色）"));
             reply(sender, "客户端回执: " + Clients.summary());
+            reply(sender, com.huaxidesu.gtnchat.util.MainThread.summary());
+            reply(sender, ChatJsonCache.summary());
             reply(sender, "成就公告: " + (Config.achievementEnabled ? "开" : "关")
                 + "，NEI 桥: " + (NeiLink.available() ? (NeiLink.hookApplied() ? "可用（已注入）" : "可用（未注入）") : "不可用"));
             reply(sender, "NEI 分享上限: " + NeiLink.describeLimit());
@@ -562,7 +567,8 @@ public class CommandGTNH implements ICommand {
         StringBuilder idle = new StringBuilder();
         int idleCount = 0;
         try {
-            Integer[] ids = net.minecraftforge.common.DimensionManager.getIDs();
+            // Forge 1.7.10 的 getIDs() 仅列出已加载的世界，getWorld() 只查询内存。
+            Integer[] ids = net.minecraftforge.common.DimensionManager.getStaticDimensionIDs();
             if (ids != null) {
                 for (Integer id : ids) {
                     if (id == null) continue;
@@ -788,8 +794,19 @@ public class CommandGTNH implements ICommand {
         for (int i = 0; i < n; i++) ChatFormat.render(ctx, plainLayout);
         long plain = System.nanoTime() - t0;
 
+        IChatComponent rendered = ChatFormat.render(ctx, layout);
+        String json = com.huaxidesu.gtnchat.util.Reflect.toJson(rendered);
+        // 序列化一次约 58 µs，n 取到 20 万时会把 tick 线卡住十几秒；序列化子测试单独封顶。
+        int serializedCount = Math.min(n, 2000);
+        for (int i = 0; i < 200; i++) com.huaxidesu.gtnchat.util.Reflect.toJson(rendered);
+        t0 = System.nanoTime();
+        for (int i = 0; i < serializedCount; i++) json = com.huaxidesu.gtnchat.util.Reflect.toJson(rendered);
+        long serialized = System.nanoTime() - t0;
+
         reply(sender, String.format("渲染 %d 次：已编译布局 %.0f ns/次，每次重编译 %.0f ns/次，无悬停点击 %.0f ns/次", n,
             cached / (double) n, raw / (double) n, plain / (double) n));
+        reply(sender, String.format("聊天 JSON：%d 字符，序列化 %.0f ns/次（%d 次）",
+            json.length(), serialized / (double) serializedCount, serializedCount));
     }
 
     private static void broadcastAs(EntityPlayerMP player, String message) {
@@ -834,7 +851,8 @@ public class CommandGTNH implements ICommand {
 
     private static void describe(IChatComponent node, StringBuilder sb) {
         if (node == null) return;
-        String text = node.getUnformattedText();
+        // 颜色内联后 getUnformattedText 会带 § 控制码，控制台回显看不清，先去掉。
+        String text = McText.plain(node.getUnformattedText());
         sb.append('<').append(text).append('>');
         ChatStyle style = node.getChatStyle();
         if (style != null) {

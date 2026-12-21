@@ -22,7 +22,7 @@ import com.huaxidesu.gtnchat.config.Yaml;
  * <p>世界名与家园名各用一份（{@link WorldNames#FILE_NAME} / {@link WorldNames#HOME_FILE_NAME}），
  * 两份文件的格式、解析、写回与热重载逻辑相同，因此收在这一个类里，避免写两遍。
  *
- * <p>线程：{@link #reloadIfChanged()} 在主线程每 tick 调一次（只 stat mtime），
+ * <p>线程：{@link #reloadIfChanged()} 由主线程每 100 tick 调用一次，
  * {@link #nameOf} 只读内存，网络线程渲染聊天时可以直接用。表整体替换而不是原地修改，
  * 避免读到「清空了一半」的中间状态。
  */
@@ -90,7 +90,13 @@ final class NameFile {
         }
     }
 
-    /** 文件变了才重新解析（每 tick stat 一次，成本可忽略） */
+    /** 轮询间隔内可能有人工编辑。写命令必须基于磁盘最新内容合并，读取失败时禁止覆盖。 */
+    private boolean refreshBeforeWrite() {
+        reload();
+        return lastError == null;
+    }
+
+    /** 文件时间戳变化或文件删除时更新内存表。 */
     void reloadIfChanged() {
         File f = file;
         if (f == null) return;
@@ -123,6 +129,7 @@ final class NameFile {
             lastError = "名字为空";
             return false;
         }
+        if (!refreshBeforeWrite()) return false;
         Map<Integer, String> next = new TreeMap<Integer, String>(names);
         next.put(key, clean);
         if (!write(next)) return false;
@@ -133,6 +140,7 @@ final class NameFile {
 
     /** 删除命名；没有命名时返回 false。 */
     synchronized boolean removeName(int key) {
+        if (!refreshBeforeWrite()) return false;
         Map<Integer, String> next = new TreeMap<Integer, String>(names);
         if (next.remove(key) == null) {
             lastError = key + " 没有命名";
@@ -195,7 +203,7 @@ final class NameFile {
             for (Map.Entry<Integer, String> e : map.entrySet()) {
                 sb.append("  '").append(e.getKey()).append("': ").append(quote(e.getValue())).append('\n');
             }
-            // 先写临时文件再替换：每 tick 都在 stat 这个文件，直接覆盖会让读取方看到半份内容
+            // 先写临时文件再替换，避免读取方看到不完整的内容。
             File tmp = new File(parent, f.getName() + ".tmp");
             Writer w = new OutputStreamWriter(new FileOutputStream(tmp), "UTF-8");
             try {

@@ -1,9 +1,15 @@
 // Add your dependencies here
 
 dependencies {
+    testImplementation 'junit:junit:4.13.2'
     // 仅编译期引用 NEI 的服务端方法签名，用于一处注入点；运行期完全走反射调用，
     // 不打包、不复制任何 NEI 代码，NEI 缺失时相关功能整体跳过。
     compileOnly('com.github.GTNewHorizons:NotEnoughItems:2.8.145-GTNH') {
+        transitive = false
+    }
+    // 仅编译期引用 QuestEvent，用于在里程碑完成/重置时立刻刷新电压；
+    // 未安装 BetterQuesting 时监听器加载失败会被捕获，运行期不打包它的任何类。
+    compileOnly('com.github.GTNewHorizons:BetterQuesting:3.8.94-GTNH') {
         transitive = false
     }
 }

@@ -20,7 +20,12 @@ import com.huaxidesu.gtnchat.GTNHChat;
 public final class MainThread {
 
     private static final int BATCH = 256;
-    /** 队列上限：按每 tick 最多 256 条算，留两个 tick 的缓冲 */
+    /** 仅在任务之间检查时间，避免中断一次广播或破坏任务顺序。 */
+    private static final long BUDGET_NS = 1_000_000L;
+    private static final AtomicInteger PEAK = new AtomicInteger();
+    private static volatile long lastBatchNs;
+    private static volatile long maxBatchNs;
+    /** 限制积压任务持有的载荷数量。 */
     private static final int MAX_QUEUE = 512;
     /** 丢满这么多条打一次日志，避免告警本身把日志写满 */
     private static final int DROP_WARN_EVERY = 64;
@@ -53,7 +58,8 @@ public final class MainThread {
 
     public static void submit(Runnable task) {
         if (task == null) return;
-        if (PENDING.incrementAndGet() > MAX_QUEUE) {
+        int pending = PENDING.incrementAndGet();
+        if (pending > MAX_QUEUE) {
             PENDING.decrementAndGet();
             int dropped = DROPPED.incrementAndGet();
             if (dropped % DROP_WARN_EVERY == 1) {
@@ -62,20 +68,34 @@ public final class MainThread {
             }
             return;
         }
+        if (pending > PEAK.get()) PEAK.accumulateAndGet(pending, Math::max);
         QUEUE.add(task);
     }
 
     public static void drain() {
+        Runnable task = QUEUE.poll();
+        if (task == null) return;
+        long start = System.nanoTime();
         int n = 0;
-        Runnable task;
-        while (n++ < BATCH && (task = QUEUE.poll()) != null) {
+        long elapsed;
+        do {
             PENDING.decrementAndGet();
             try {
                 task.run();
             } catch (Throwable t) {
                 GTNHChat.LOG.warn("主线程任务执行失败", t);
             }
-        }
+            elapsed = System.nanoTime() - start;
+        } while (++n < BATCH && elapsed < BUDGET_NS && (task = QUEUE.poll()) != null);
+        lastBatchNs = elapsed;
+        if (elapsed > maxBatchNs) maxBatchNs = elapsed;
+    }
+
+    /** 仅在管理员查询时格式化最近非空批次及本次运行的峰值。 */
+    public static String summary() {
+        return String.format(java.util.Locale.ROOT,
+            "主线程队列: %d/%d，峰值 %d，丢弃 %d，上次 %.3f ms，最长 %.3f ms",
+            PENDING.get(), MAX_QUEUE, PEAK.get(), DROPPED.get(), lastBatchNs / 1e6, maxBatchNs / 1e6);
     }
 
     /** 服务端停止时清空：遗留任务引用着玩家与载荷，留着没有意义。 */
@@ -83,6 +103,8 @@ public final class MainThread {
         QUEUE.clear();
         PENDING.set(0);
         DROPPED.set(0);
+        PEAK.set(0);
+        lastBatchNs = maxBatchNs = 0;
         serverThread = null;
     }
 }

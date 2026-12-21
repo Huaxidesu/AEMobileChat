@@ -60,6 +60,16 @@ public class GTNHChat {
 
         MinecraftForge.EVENT_BUS.register(new ForgeHandlers());
         FMLCommonHandler.instance().bus().register(new FmlHandlers());
+        try {
+            // 不能在这里调 VoltageInfo.available()：那会提前触发 QuestingAPI.getAPI，
+            // 此时 BetterQuesting 的 preInit 可能还没设置好数据库。只检测类是否存在。
+            Class.forName("betterquesting.api.events.QuestEvent", false, GTNHChat.class.getClassLoader());
+            MinecraftForge.EVENT_BUS.register(new VoltageEvents());
+        } catch (ClassNotFoundException ignored) {
+            // 没装 BetterQuesting：电压显示关闭，不需要注册事件监听
+        } catch (Throwable t) {
+            LOG.warn("BetterQuesting 任务事件监听未注册，电压仍按轮转周期刷新", t);
+        }
 
         if (FMLCommonHandler.instance().getSide().isClient()) {
             ClientSetup.init();
@@ -82,6 +92,8 @@ public class GTNHChat {
 
     @Mod.EventHandler
     public void serverStopping(FMLServerStoppingEvent event) {
+        VoltageTicker.clear();
+        VoltageInfo.clearAll();
         MainThread.clear();
     }
 
@@ -164,7 +176,7 @@ public class GTNHChat {
                             MobileBridge.KIND_GAME, team == null ? "" : team.name,
                             team == null ? "" : team.color);
                         MinecraftServer.getServer().getConfigurationManager().sendChatMsg(line);
-                        ChatRelay.forwardChat(player, message, ruleName);
+                        ChatRelay.forwardChat(player, message, ruleName, ctx);
                     }
                 });
             } catch (Throwable t) {
@@ -179,7 +191,7 @@ public class GTNHChat {
         @SubscribeEvent
         public void onServerTick(TickEvent.ServerTickEvent event) {
             if (event.phase == TickEvent.Phase.END) MainThread.drain();
-            // 只 stat 一次 mtime，文件没变就什么都不做
+            // 文件检查周期由 WorldNames 维护。
             if (event.phase == TickEvent.Phase.END) WorldNames.reloadIfChanged();
             if (event.phase == TickEvent.Phase.END) VoltageTicker.tick();
         }
@@ -188,8 +200,9 @@ public class GTNHChat {
         public void onLogin(PlayerEvent.PlayerLoggedInEvent event) {
             if (!(event.player instanceof EntityPlayerMP)) return;
             ChatRelay.sendHello((EntityPlayerMP) event.player);
-            // 进服先算一次电压但不播报，作为「升级检测」的基线
-            VoltageInfo.prime(event.player);
+            // 进服先算一次电压但不播报，作为「升级检测」的基线。
+            // 大部队同时登录时在 tick 里每帧最多消化一个，避免同一 tick 突发 70×13 次查询。
+            VoltageTicker.queuePrime((EntityPlayerMP) event.player);
         }
 
         @SubscribeEvent
@@ -197,59 +210,75 @@ public class GTNHChat {
             if (event.player == null) return;
             // 同名重进（离线模式换人）不应沿用上一个玩家的「客户端装了本模组」状态
             ChatRelay.clearClientMod(event.player.getCommandSenderName());
+            // 规则/队伍缓存以 UUID 为键；退出时顺手清掉，避免同名重进或列表长期增长
+            ChatFormat.clearRuleCache(event.player.getUniqueID());
+            TeamInfo.clearPlayer(event.player.getUniqueID());
             // 客户端能力同理：玩家退出后，头像留边的判定要随之更新
             ChatHeads.clear(event.player.getCommandSenderName());
+            VoltageTicker.removePrime(event.player);
             VoltageInfo.clear(event.player.getUniqueID());
         }
     }
 
-    /**
-     * 电压档位的定时复核。
-     *
-     * <p>BetterQuesting 的任务数据库读操作无锁，只能在主线程查；而玩家上千、每 tick 全扫
-     * 会拖慢服务端。因此按轮转方式分散：每 {@link #INTERVAL_TICKS} tick 检查一个玩家，
-     * 玩家越多整体刷新周期越长，但单 tick 开销恒定。
-     *
-     * <p><b>没有「任务完成即播」这条路径</b>：本模组不订阅 BetterQuesting 的事件，
-     * 升档检测<b>只有</b>这里的轮转一处。因此从玩家做完里程碑任务到播报之间，
-     * 存在一个轮转延迟：<b>约「在线人数 × 1 秒」</b>（10 人约 10 秒，40 人约 40 秒）。
-     *
-     * <p>这段注释上一版写的是「正常升档会先由任务完成事件触发即时刷新（见
-     * {@code VoltageEvents}）」，但 {@code VoltageEvents} 这个类<b>从未存在</b>
-     * —— 那句注释描述的是没写的东西，会让人以为延迟不存在。
-     */
+    /** 主线程分片查询 BetterQuesting。关闭播报时仍更新 TAB、悬停标签和升档基线。 */
     static final class VoltageTicker {
 
-        /** 每个玩家之间的间隔：20 tick = 1 秒查一个，10 人在线约 10 秒轮完一遍 */
-        private static final int INTERVAL_TICKS = 20;
-
-        private static int counter;
-        private static int cursor;
+        /** 每 60 秒全量兜底一遍：事件路径仍负责正常的即时升档。 */
+        private static final VoltageRotation ROTATION = new VoltageRotation(20 * 60);
+        // 登录/退出事件在 Netty 线程触发，tick 在主线程消费：必须用并发队列。
+        private static final java.util.concurrent.ConcurrentLinkedQueue<EntityPlayerMP> PRIME_QUEUE =
+            new java.util.concurrent.ConcurrentLinkedQueue<EntityPlayerMP>();
 
         private VoltageTicker() {}
 
         static void tick() {
-            if (!Config.voltageAnnounce && !VoltageInfo.available()) return;
-            if (++counter < INTERVAL_TICKS) return;
-            counter = 0;
-
             MinecraftServer server = MinecraftServer.getServer();
-            if (server == null) return;
+            if (server == null || server.getConfigurationManager() == null) return;
             java.util.List<?> players = server.getConfigurationManager().playerEntityList;
-            if (players.isEmpty()) return;
-            if (cursor >= players.size()) cursor = 0;
+            int size = players.size();
+            if (!VoltageInfo.available()) {
+                PRIME_QUEUE.clear();
+                return;
+            }
+            // 登录基线优先且限速：每 tick 最多一个；其余等下一 tick。
+            primeNext();
+            int count = ROTATION.budget(size);
+            if (count == 0) return;
+            for (int i = 0; i < count; i++) {
+                Object entry = players.get(ROTATION.next(size));
+                if (!(entry instanceof EntityPlayerMP)) continue;
+                EntityPlayerMP player = (EntityPlayerMP) entry;
+                int upgraded = VoltageInfo.refreshAndDetectUpgrade(player);
+                if (upgraded != VoltageInfo.UNKNOWN) announce(player, upgraded);
+            }
+        }
 
-            Object o = players.get(cursor++);
-            if (!(o instanceof EntityPlayerMP)) return;
-            EntityPlayerMP player = (EntityPlayerMP) o;
+        static void queuePrime(EntityPlayerMP player) {
+            if (player != null && !PRIME_QUEUE.contains(player)) PRIME_QUEUE.offer(player);
+        }
 
-            int upgraded = VoltageInfo.refreshAndDetectUpgrade(player);
-            if (upgraded == -2) return;
-            if (upgraded >= 0 || upgraded == -1) announce(player, upgraded);
+        static void removePrime(Object player) {
+            PRIME_QUEUE.remove(player);
+        }
+
+        static void clear() {
+            PRIME_QUEUE.clear();
+            ROTATION.reset();
+        }
+
+        private static void primeNext() {
+            while (!PRIME_QUEUE.isEmpty()) {
+                EntityPlayerMP player = PRIME_QUEUE.poll();
+                if (player == null) return;
+                // 排队期间退出过：出队后不查询
+                if (player.playerNetServerHandler == null) continue;
+                VoltageInfo.prime(player);
+                return;
+            }
         }
 
         /** 升档播报：本服显示原样，同时跨服同步（接收端灰化）。 */
-        private static void announce(EntityPlayerMP player, int index) {
+        static void announce(EntityPlayerMP player, int index) {
             if (!Config.voltageAnnounce) return;
             String label = VoltageInfo.labelOfIndex(index);
             if (label.isEmpty()) return;

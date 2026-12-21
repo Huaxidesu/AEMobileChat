@@ -18,9 +18,9 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 /**
  * 按实际安装的模组决定加载哪些 Mixin。
  *
- * <p>唯一需要注入的地方是 NEI 的跨服物品链接：它的数据走 NEI 自己的网络通道，
- * 既没有对外接口也没有事件，只能在其服务端入口处取一份数据。
- * 没装 NEI 时这里返回空列表，模组照常启动。
+ * <p>NEI 的跨服物品链接：它的数据走 NEI 自己的网络通道，既没有对外接口也没有事件，
+ * 只能在其服务端入口处取一份数据；没装 NEI 时这里不注入它，模组照常启动。
+ * 另有一处始终可用的注入：{@code S02PacketChat} 的 JSON 缓存，它属于原版类，与 NEI 无关。
  *
  * <p><b>不要在这里 {@code Class.forName} 目标类。</b>配置插件运行在 Mixin 应用之前，
  * 提前加载 {@code NEIServerUtils} 会让它躲过注入，Mixin 随后报
@@ -53,6 +53,7 @@ public class Plugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (mixinClassName.endsWith(".MixinS02PacketChat")) return true;
         return targetReady();
     }
 
@@ -62,6 +63,8 @@ public class Plugin implements IMixinConfigPlugin {
     @Override
     public List<String> getMixins() {
         List<String> mixins = new ArrayList<String>();
+        // 原版 1.7.10 的类与 NEI 无关，始终可用；注入点要求签名匹配，构建时由 refmap 确认。
+        mixins.add("MixinS02PacketChat");
         if (!neiInstalled()) return mixins;
         // 注入点声明了 require = 1：签名对不上时 Mixin 会在应用期直接抛错，整个服务器起不来。
         // 所以先自己确认目标方法在类文件里存在，不存在就整体不注入 —— 结果同样是

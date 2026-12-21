@@ -2,11 +2,18 @@ package com.huaxidesu.gtnchat.chat;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
+import java.util.function.IntPredicate;
 
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.server.MinecraftServer;
 
 import com.huaxidesu.gtnchat.GTNHChat;
 import com.huaxidesu.gtnchat.config.Config;
@@ -65,11 +72,27 @@ public final class VoltageInfo {
     /** 蒸汽阶段：Tier 0.5 的入门任务，不对应 GT 电压档。 */
     private static final long[] STEAM_MILESTONE = { 0L, 44L };
 
-    /** 缓存：玩家 UUID → 电压索引（-1 表示蒸汽阶段，-2 表示未知）。 */
-    private static final ConcurrentMap<UUID, Integer> CACHE = new ConcurrentHashMap<UUID, Integer>();
+    /** 供 QuestEvent 过滤使用；包含蒸汽阶段，都是不改写动态数组的常量 ID。 */
+    private static final Set<UUID> MILESTONE_IDS = milestoneIds();
 
+    private static Set<UUID> milestoneIds() {
+        Set<UUID> ids = new HashSet<UUID>();
+        ids.add(new UUID(STEAM_MILESTONE[0], STEAM_MILESTONE[1]));
+        for (int i = 1; i < MILESTONES.length; i++) {
+            long[] id = MILESTONES[i];
+            if (id != null) ids.add(new UUID(id[0], id[1]));
+        }
+        return Collections.unmodifiableSet(ids);
+    }
+
+    private static final VoltageState STATE = new VoltageState();
     private static final int STEAM = -1;
-    private static final int UNKNOWN = -2;
+    public static final int UNKNOWN = VoltageState.UNKNOWN;
+
+    /** 本模组负责定时刷新。TAB 通过该接口探测能力并按展示变更上报，无需另查任务库。 */
+    public static long displayRevision() {
+        return STATE.revision();
+    }
 
     private static boolean checked;
     private static boolean available;
@@ -90,6 +113,15 @@ public final class VoltageInfo {
     public static boolean available() {
         check();
         return available;
+    }
+
+    /** 这些任务 ID 里是否有电压里程碑；每一条 QuestEvent 都要先过这层过滤。 */
+    public static boolean hasMilestone(Collection<UUID> ids) {
+        if (ids == null || ids.isEmpty()) return false;
+        for (UUID id : ids) {
+            if (id != null && MILESTONE_IDS.contains(id)) return true;
+        }
+        return false;
     }
 
     private static synchronized void check() {
@@ -138,34 +170,68 @@ public final class VoltageInfo {
      * @return 电压索引；{@link #STEAM} 表示蒸汽阶段，{@link #UNKNOWN} 表示无法判定
      */
     public static int refresh(EntityPlayer player) {
-        check();
-        if (!available || player == null) return UNKNOWN;
-        UUID playerId;
+        if (player == null) return UNKNOWN;
+        int result = query(player);
+        STATE.display(player.getUniqueID(), result);
+        return result;
+    }
+
+    private static int query(EntityPlayer player) {
+        return query(player, UNKNOWN);
+    }
+
+    private static UUID questingUuid(EntityPlayer player) {
         try {
-            playerId = (UUID) mGetQuestingUUID.invoke(null, player);
+            UUID playerId = (UUID) mGetQuestingUUID.invoke(null, player);
+            if (playerId == null && Config.debug) {
+                GTNHChat.LOG.warn("[gtnchat] 电压: getQuestingUUID 返回 null（"
+                        + player.getCommandSenderName() + "），离线模式下 profile 可能没有 UUID");
+            }
+            return playerId;
         } catch (Throwable t) {
             if (Config.debug) GTNHChat.LOG.warn("[gtnchat] 电压: getQuestingUUID 失败 " + t);
-            return UNKNOWN;
+            return null;
         }
-        if (playerId == null) {
-            if (Config.debug) GTNHChat.LOG.warn("[gtnchat] 电压: getQuestingUUID 返回 null（"
-                    + player.getCommandSenderName() + "），离线模式下 profile 可能没有 UUID");
-            return UNKNOWN;
+    }
+
+    /**
+     * {@code after == UNKNOWN} 做全量扫描（从高到低，并检查蒸汽阶段）。
+     *
+     * <p>否则只从 {@code after} 的下一档向上查，碰到第一个未完成就停。QuestEvent 恰好在
+     * 完成那条任务之后触发，升级通常只跨一档，不需要把 13 个里程碑重查一遍。
+     */
+    private static int query(EntityPlayer player, int after) {
+        check();
+        if (!available || player == null) return UNKNOWN;
+        UUID playerId = questingUuid(player);
+        if (playerId == null) return UNKNOWN;
+        final UUID probePlayer = playerId;
+
+        if (after != UNKNOWN) {
+            int result = probeFrom(after, new IntPredicate() {
+                @Override
+                public boolean test(int index) {
+                    long[] id = MILESTONES[index];
+                    return isComplete(probePlayer, id[0], id[1]);
+                }
+            });
+            if (Config.debug && result != after) {
+                GTNHChat.LOG.info("[gtnchat] 电压: " + player.getCommandSenderName() + " -> " + NAMES[result]);
+            }
+            return result;
         }
 
-        int result = UNKNOWN;
         // 从高到低找第一个已完成的里程碑，提前结束。
         // 只查 13 个固定 UUID，全部 global=0（个人进度），不扫全库。
-        for (int i = MILESTONES.length - 1; i >= 1; i--) {
-            long[] id = MILESTONES[i];
-            if (id == null) continue;
-            if (isComplete(playerId, id[0], id[1])) {
-                result = i;
-                if (Config.debug) {
-                    GTNHChat.LOG.info("[gtnchat] 电压: " + player.getCommandSenderName() + " -> " + NAMES[i]);
-                }
-                break;
+        int result = probeAll(new IntPredicate() {
+            @Override
+            public boolean test(int index) {
+                long[] id = MILESTONES[index];
+                return isComplete(probePlayer, id[0], id[1]);
             }
+        });
+        if (result != UNKNOWN && Config.debug) {
+            GTNHChat.LOG.info("[gtnchat] 电压: " + player.getCommandSenderName() + " -> " + NAMES[result]);
         }
         if (result == UNKNOWN && isComplete(playerId, STEAM_MILESTONE[0], STEAM_MILESTONE[1])) {
             result = STEAM;
@@ -173,8 +239,27 @@ public final class VoltageInfo {
                 GTNHChat.LOG.info("[gtnchat] 电压: " + player.getCommandSenderName() + " -> 蒸汽");
             }
         }
-        CACHE.put(player.getUniqueID(), Integer.valueOf(result));
         return result;
+    }
+
+    /** 从 after 的下一档向上探测，命中就继续，遇到第一处未完成就停；供增量刷新与测试。 */
+    static int probeFrom(int after, IntPredicate complete) {
+        int result = after;
+        for (int i = after + 1; i < MILESTONES.length; i++) {
+            if (MILESTONES[i] == null) continue;
+            if (complete.test(i)) result = i;
+            else break;
+        }
+        return result;
+    }
+
+    /** 从最高档向下找第一个已完成的里程碑；供登录/全量后备与测试。 */
+    static int probeAll(IntPredicate complete) {
+        for (int i = MILESTONES.length - 1; i >= 1; i--) {
+            if (MILESTONES[i] == null) continue;
+            if (complete.test(i)) return i;
+        }
+        return UNKNOWN;
     }
 
     private static boolean isComplete(UUID playerId, long high, long low) {
@@ -212,11 +297,7 @@ public final class VoltageInfo {
      * @return 带颜色码的短标签；未知或没装 BQ 时返回空串
      */
     public static String label(UUID playerId) {
-        check();
-        if (!available || playerId == null) return "";
-        Integer v = CACHE.get(playerId);
-        if (v == null || v.intValue() == UNKNOWN) return "";
-        int index = v.intValue();
+        int index = STATE.index(playerId);
         if (index == STEAM) return "\u00a77蒸汽";
         if (index < 0 || index >= NAMES.length) return "";
         String color = colorOf(index);
@@ -226,10 +307,7 @@ public final class VoltageInfo {
 
     /** 取电压的纯文本名（不带颜色），用于悬浮窗。 */
     public static String plainName(UUID playerId) {
-        check();
-        Integer v = CACHE.get(playerId);
-        if (v == null) return "";
-        int index = v.intValue();
+        int index = STATE.index(playerId);
         if (index == STEAM) return "蒸汽";
         if (index < 0 || index >= NAMES.length) return "";
         return nameOf(index);
@@ -247,11 +325,11 @@ public final class VoltageInfo {
 
     /** 配置重载或玩家退出时清理。 */
     public static void clear(UUID playerId) {
-        if (playerId != null) CACHE.remove(playerId);
+        if (playerId != null) STATE.clear(playerId);
     }
 
     public static void clearAll() {
-        CACHE.clear();
+        STATE.clearAll();
     }
 
     /**
@@ -265,13 +343,44 @@ public final class VoltageInfo {
      */
     public static int refreshAndDetectUpgrade(EntityPlayer player) {
         if (player == null) return UNKNOWN;
-        UUID id = player.getUniqueID();
-        Integer before = CACHE.get(id);
-        int now = refresh(player);
-        if (now == UNKNOWN) return UNKNOWN;
-        if (before == null) return UNKNOWN;
-        if (before.intValue() == UNKNOWN) return UNKNOWN;
-        return now > before.intValue() ? now : UNKNOWN;
+        return STATE.detect(player.getUniqueID(), query(player));
+    }
+
+    /**
+     * QuestEvent 驱动的刷新：取上次有效档位作为基线，只向上探测；
+     * 返回新的档位用于播报。基线未知或查询异常仍走全量查询。
+     */
+    public static int refreshChanged(EntityPlayer player) {
+        if (player == null) return UNKNOWN;
+        return STATE.detect(player.getUniqueID(), query(player, STATE.baseline(player.getUniqueID())));
+    }
+
+    /**
+     * 按任务库 UUID 找出在线的玩家。队伍共享进度时多人共用一个 questing UUID，
+     * 所以必须返回全部匹配者，不能只刷新第一个。
+     */
+    public static List<EntityPlayerMP> playersByQuestingId(UUID questingId) {
+        List<EntityPlayerMP> out = new ArrayList<EntityPlayerMP>();
+        if (questingId == null) return out;
+        check();
+        MinecraftServer server = MinecraftServer.getServer();
+        if (!available || server == null || server.getConfigurationManager() == null) return out;
+        try {
+            for (Object o : server.getConfigurationManager().playerEntityList) {
+                if (!(o instanceof EntityPlayerMP)) continue;
+                EntityPlayerMP player = (EntityPlayerMP) o;
+                if (questingId.equals(player.getUniqueID())) {
+                    out.add(player);
+                    continue;
+                }
+                try {
+                    if (questingId.equals(mGetQuestingUUID.invoke(null, player))) out.add(player);
+                } catch (Throwable ignored) {
+                    // 某个玩家取不到任务库 UUID 时跳过，不影响其它玩家
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
     }
 
     /**
@@ -285,9 +394,7 @@ public final class VoltageInfo {
      */
     public static void prime(EntityPlayer player) {
         if (player == null) return;
-        check();
-        if (!available) return;
-        refresh(player);
+        STATE.prime(player.getUniqueID(), query(player));
     }
 
     /** 电压索引对应的显示名（带 GT 原生颜色），供播报使用。 */
