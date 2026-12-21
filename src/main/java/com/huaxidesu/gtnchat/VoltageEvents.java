@@ -17,8 +17,12 @@ import cpw.mods.fml.common.eventhandler.SubscribeEvent;
  * 这里先做集合过滤，只有包含电压里程碑时才查任务库。团队共用进度时一个 questing UUID
  * 会对应多个在线玩家，全部都要刷新。类本身只在检测到 QuestEvent 存在时才加载，
  * 没装 BetterQuesting 的服务器不会因缺类而启动失败。
+ *
+ * <p>必须声明为 {@code public}：Forge 生成的事件代理位于
+ * {@code cpw.mods.fml.common.eventhandler} 包，跨包直接调用本类，包级私有会让 JVM
+ * 在事件分发时抛 {@link IllegalAccessError}。
  */
-final class VoltageEvents {
+public final class VoltageEvents {
 
     @SubscribeEvent
     public void onQuest(QuestEvent event) {
