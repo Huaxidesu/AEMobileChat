@@ -337,9 +337,30 @@ public final class Config {
             }
             Map<String, Object> click = map(body.get("click"));
             List<String> finalHover = ensureVoltageHover(e.getKey(), hover);
-            out.put(e.getKey(), new Style(text, finalHover, str(click.get("action"), ""), str(click.get("value"), "")));
+            String action = str(click.get("action"), "");
+            String value = str(click.get("value"), "");
+            out.put(e.getKey(), new Style(text, finalHover, action, migratePlayerClick(e.getKey(), action, value)));
         }
         return out;
+    }
+
+    /**
+     * 玩家名点击命令从 Essentials 的 {@code /msg} 迁移到原版 {@code /tell}。
+     *
+     * <p>已有服务器的 {@code style.yml} 不会因升级自动重写，因此在加载时转换内存中的配置：
+     * 只处理 {@code player}、{@code playerop} 两个玩家名片段，且仅替换命令名 {@code msg}，
+     * 保留后面的参数与尾随空格。玩家自定义的其它样式与 {@code /msg2} 这类命令不受影响。
+     */
+    static String migratePlayerClick(String styleName, String action, String value) {
+        if (!"player".equals(styleName) && !"playerop".equals(styleName)) return value;
+        if (value == null) return "";
+        String act = action == null ? "" : action.trim();
+        if (!"suggest".equalsIgnoreCase(act) && !"run".equalsIgnoreCase(act) && !"command".equalsIgnoreCase(act)) {
+            return value;
+        }
+        if (value.length() < 4 || !value.regionMatches(true, 0, "/msg", 0, 4)) return value;
+        if (value.length() > 4 && !Character.isWhitespace(value.charAt(4))) return value;
+        return "/tell" + value.substring(4);
     }
 
     /**

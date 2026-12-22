@@ -42,6 +42,7 @@ team:
     - '&6职位: &e{teamrank}'
 
 # 玩家名跟队伍同一个颜色，一眼看出是哪队的人。
+# 点击使用原版 /tell，不依赖 Essentials 的 /msg。
 player:
   text: '{teamcolor}{player}'
   hover:
@@ -51,7 +52,7 @@ player:
     - '&c点击与我聊天'
   click:
     action: suggest
-    value: '/msg {player} '
+    value: '/tell {player} '
 
 # 管理员名字（红色）。规则里写 {playerop} 就会用这一段。
 # 悬停里带上团队和职务，管理员的身份一眼能看出来。
@@ -65,4 +66,4 @@ playerop:
     - '&6团队职务: &e{teamrank}'
   click:
     action: suggest
-    value: '/msg {player} '
+    value: '/tell {player} '
