@@ -12,6 +12,7 @@ import org.apache.logging.log4j.Logger;
 import com.huaxidesu.gtnchat.bridge.MobileBridge;
 import com.huaxidesu.gtnchat.chat.ChatFormat;
 import com.huaxidesu.gtnchat.chat.ChatHeads;
+import com.huaxidesu.gtnchat.chat.MentionNotifier;
 import com.huaxidesu.gtnchat.chat.TeamInfo;
 import com.huaxidesu.gtnchat.chat.VoltageInfo;
 import com.huaxidesu.gtnchat.chat.WorldNames;
@@ -176,6 +177,7 @@ public class GTNHChat {
                             MobileBridge.KIND_GAME, team == null ? "" : team.name,
                             team == null ? "" : team.color);
                         MinecraftServer.getServer().getConfigurationManager().sendChatMsg(line);
+                        MentionNotifier.onChat(who, message, world, Config.serverDisplay);
                         ChatRelay.forwardChat(player, message, ruleName, ctx);
                     }
                 });

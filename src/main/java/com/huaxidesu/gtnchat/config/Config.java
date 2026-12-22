@@ -36,6 +36,19 @@ public final class Config {
     /** 同一广播的 S02PacketChat 是否复用已生成的 JSON。缺省值必须独立于字段现值。 */
     public static final boolean CHAT_JSON_CACHE_DEFAULT = true;
     public static boolean chatJsonCache = CHAT_JSON_CACHE_DEFAULT;
+    /** {@code @} 提醒标题的出厂样式；字段缺省值必须独立于字段现值，删掉配置项才能回到出厂。 */
+    public static final boolean MENTION_ENABLED_DEFAULT = true;
+    public static final String MENTION_TITLE_DEFAULT = "&6&l有人@你";
+    public static final String MENTION_SUBTITLE_DEFAULT = "&b@{player}";
+    public static final int MENTION_FADE_IN_DEFAULT = 10;
+    public static final int MENTION_STAY_DEFAULT = 50;
+    public static final int MENTION_FADE_OUT_DEFAULT = 20;
+    public static boolean mentionEnabled = MENTION_ENABLED_DEFAULT;
+    public static String mentionTitle = MENTION_TITLE_DEFAULT;
+    public static String mentionSubtitle = MENTION_SUBTITLE_DEFAULT;
+    public static int mentionFadeIn = MENTION_FADE_IN_DEFAULT;
+    public static int mentionStay = MENTION_STAY_DEFAULT;
+    public static int mentionFadeOut = MENTION_FADE_OUT_DEFAULT;
     // 聊天渲染可能发生在网络线程；重载时整份替换、不原地 clear，读侧无需加锁。
     public static volatile List<Rule> rules = Collections.<Rule>emptyList();
     public static volatile Map<String, Style> styles = Collections.<String, Style>emptyMap();
@@ -226,6 +239,14 @@ public final class Config {
             broadcastLocalPrefixes = parsePrefixes(bc.get("local-prefixes"));
             voltageAnnounce = bool(bc.get("voltage-announce"), voltageAnnounce);
             voltageLayout = str(bc.get("voltage-layout"), voltageLayout);
+
+            Map<String, Object> mention = map(root.get("mention"));
+            mentionEnabled = bool(mention.get("enabled"), MENTION_ENABLED_DEFAULT);
+            mentionTitle = str(mention.get("title"), MENTION_TITLE_DEFAULT);
+            mentionSubtitle = str(mention.get("subtitle"), MENTION_SUBTITLE_DEFAULT);
+            mentionFadeIn = mentionTicks(mention.get("fade-in"), MENTION_FADE_IN_DEFAULT, 200);
+            mentionStay = mentionTicks(mention.get("stay"), MENTION_STAY_DEFAULT, 600);
+            mentionFadeOut = mentionTicks(mention.get("fade-out"), MENTION_FADE_OUT_DEFAULT, 200);
 
             Map<String, Object> ach = map(root.get("achievements"));
             achievementEnabled = bool(ach.get("enabled"), achievementEnabled);
@@ -419,5 +440,12 @@ public final class Config {
             return clamped;
         }
         return v;
+    }
+
+    /** {@code mention} 的标题时长：负数按出厂值处理，过大值钳到上限，单位 tick。 */
+    private static int mentionTicks(Object o, int def, int max) {
+        int v = num(o, def);
+        if (v < 0) return def;
+        return Math.min(v, max);
     }
 }

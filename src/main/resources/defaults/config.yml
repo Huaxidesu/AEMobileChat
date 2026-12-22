@@ -101,6 +101,22 @@ broadcast:
   #   {player} 玩家名   {voltage} 电压（带 GT 的原生颜色，如黄色 HV）
   voltage-layout: '&e{player} &7已进入 &f{voltage} &7阶段'
 
+# 玩家在聊天中用 @玩家名 提及时，向被提及的在线玩家显示屏幕标题。
+# 同一条消息可以提醒多人；@ 自己不会提醒；离线玩家收不到。跨服聊天同样生效。
+mention:
+  enabled: true
+  # 主标题与副标题支持 & 颜色与格式码；占位符会替换为纯文本：
+  #   {player}  发消息的人        {target}  被提及的人（收到标题的玩家）
+  #   {world}   发消息的人所在世界 {server}  发消息的人所在服务器
+  #   {message} 原始聊天内容
+  title: '&6&l有人@你'
+  subtitle: '&b@{player}'
+  # 标题显示时间，单位 tick（20 tick = 1 秒）。
+  # fade-in / fade-out 范围 0-200；stay 范围 0-600；负数按默认值处理。
+  fade-in: 10
+  stay: 50
+  fade-out: 20
+
 # NEI 物品分享的跨服转发。各服都要装 NEI，否则自动跳过。
 nei:
   enabled: true

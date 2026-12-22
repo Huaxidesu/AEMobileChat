@@ -23,6 +23,7 @@ import com.huaxidesu.gtnchat.bridge.MobileBridge;
 import com.huaxidesu.gtnchat.chat.ChatFormat;
 import com.huaxidesu.gtnchat.chat.ChatHeads;
 import com.huaxidesu.gtnchat.chat.McText;
+import com.huaxidesu.gtnchat.chat.MentionNotifier;
 import com.huaxidesu.gtnchat.chat.TeamInfo;
 import com.huaxidesu.gtnchat.chat.VoltageInfo;
 import com.huaxidesu.gtnchat.chat.WorldNames;
@@ -238,8 +239,10 @@ public final class ChatRelay {
      * 要靠一条玩家连接才写得出去。
      */
     public static void forwardAppChat(String name, String text) {
-        if (!Config.relayEnabled) return;
         if (name == null || name.isEmpty() || text == null || text.isEmpty()) return;
+        // 手机端消息不经过 ServerChatEvent，本服被提及的在线玩家也需要在此提醒。
+        MentionNotifier.onChat(name, text, "", Config.serverDisplay);
+        if (!Config.relayEnabled) return;
         try {
             Out out = new Out(TYPE_APP);
             out.writeUtf(name);
@@ -487,6 +490,7 @@ public final class ChatRelay {
                 MobileBridge.push(line, sender, world, message, originDisplay, true, MobileBridge.KIND_GAME,
                     team, teamColor);
                 MinecraftServer.getServer().getConfigurationManager().sendChatMsg(line);
+                MentionNotifier.onChat(sender, message, world, originDisplay);
             }
         });
     }
@@ -530,6 +534,7 @@ public final class ChatRelay {
                 IChatComponent line = renderAppLine(originDisplay, name, text);
                 MobileBridge.push(line, name, "", text, originDisplay, true, MobileBridge.KIND_APP, "");
                 MinecraftServer.getServer().getConfigurationManager().sendChatMsg(line);
+                MentionNotifier.onChat(name, text, "", originDisplay);
             }
         });
     }
