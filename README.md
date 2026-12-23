@@ -34,7 +34,7 @@
 | Java | 8 |
 | 代理（可选） | BungeeCord 或其 1.7 兼容分支 |
 | 客户端 | 可选，装了才有成就公告 |
-| 软依赖 | NEI（物品链接桥）、BetterQuesting（任务分享）、[NecroTempus](https://github.com/CrucibleMC/NecroTempus)（客户端聊天头像） |
+| 软依赖 | NEI（物品链接桥）、BetterQuesting（任务分享、电压提醒）、GTNHLib（`@` 提醒的屏幕标题，服务端与接收端客户端都需要）、[NecroTempus](https://github.com/CrucibleMC/NecroTempus)（客户端聊天头像） |
 
 ## 聊天头像
 
@@ -62,6 +62,18 @@
   没装 NecroTempus 的玩家名字前会多出一个空格，视觉上几乎无法察觉。
 - 头像贴在「名字第一次出现」的位置，如果队伍名里含有人名（ServerUtilities 默认的 `X's Team` 就是），
   头像会被贴到队标上而不是名字前。这个服务端改不了，**改掉默认队名**即可。
+
+## `@` 提醒标题的前置模组
+
+点击聊天中的玩家名会直接发送 `@玩家名`，被提及的在线玩家会看到「有人@你」的屏幕标题。
+该标题功能**不经过 NecroTempus 或 Crucible 的 `sendTitle` 接口**，而是调用
+[GTNHLib](https://github.com/GTNewHorizons/GTNHLib) 的标题网络接口与客户端标题渲染器。
+
+- **服务端**：需要安装带 `TitlePacketHandler` 的 GTNHLib（GTNH 整合包已内置）。
+- **客户端**：接收标题的玩家客户端需要安装带标题渲染器的 GTNHLib（GTNH 整合包已内置）。
+  未安装 GTNHLib 的原版 1.7.10 客户端收不到屏幕标题，但聊天消息仍可正常接收。
+- GTNHLib 缺失或版本过旧时只会跳过标题提醒，聊天、点击玩家名发送 `@`、Tab 补全与其他功能不受影响。
+- [NecroTempus](https://github.com/CrucibleMC/NecroTempus) 仅用于可选的客户端聊天头像兼容，不是标题功能的前置。
 
 ## 下载
 
