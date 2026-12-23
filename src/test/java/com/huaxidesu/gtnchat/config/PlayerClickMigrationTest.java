@@ -24,12 +24,12 @@ public class PlayerClickMigrationTest {
         + "msg2:\n  text: '{player}'\n  click:\n    action: suggest\n    value: '/msg2 {player}'\n";
 
     @Test
-    public void newDefaultsClickInsertsMentionAndHoverShowsTell() throws Exception {
+    public void newDefaultsClickSendsMentionDirectlyAndHoverShowsTell() throws Exception {
         Config.init(temp.getRoot());
         assertNull(Config.lastError);
-        assertEquals("@{player} ", Config.styles.get("player").clickValue);
-        assertEquals("@{player} ", Config.styles.get("playerop").clickValue);
         for (String styleName : new String[] { "player", "playerop" }) {
+            assertEquals("run", Config.styles.get(styleName).clickAction);
+            assertEquals("@{player}", Config.styles.get(styleName).clickValue);
             assertTrue(Config.styles.get(styleName).hover.contains("&6私聊: &f/tell {player}"));
             assertFalse(Config.styles.get(styleName).hover.contains("&c点击与我聊天"));
         }
@@ -41,9 +41,12 @@ public class PlayerClickMigrationTest {
         Files.write(new File(dir, "style.yml").toPath(), OLD_STYLE.getBytes(StandardCharsets.UTF_8));
         Config.init(dir);
         assertNull(Config.lastError);
-        assertEquals("@{player} ", Config.styles.get("player").clickValue);
+        assertEquals("run", Config.styles.get("player").clickAction);
+        assertEquals("@{player}", Config.styles.get("player").clickValue);
+        assertEquals("run", Config.styles.get("playerop").clickAction);
         assertEquals("@{player}", Config.styles.get("playerop").clickValue);
         assertEquals("/msg {player} ", Config.styles.get("other").clickValue);
+        assertEquals("suggest", Config.styles.get("other").clickAction);
         assertEquals("/msg2 {player}", Config.styles.get("msg2").clickValue);
     }
 
@@ -55,7 +58,23 @@ public class PlayerClickMigrationTest {
         Files.write(new File(dir, "style.yml").toPath(), yaml.getBytes(StandardCharsets.UTF_8));
         Config.init(dir);
         assertNull(Config.lastError);
-        assertEquals("@{player} ", Config.styles.get("player").clickValue);
+        assertEquals("run", Config.styles.get("player").clickAction);
+        assertEquals("@{player}", Config.styles.get("player").clickValue);
+        assertEquals("run", Config.styles.get("playerop").clickAction);
+        assertEquals("@{player}", Config.styles.get("playerop").clickValue);
+    }
+
+    @Test
+    public void suggestMentionFromVersion190MigratesToDirectSend() throws Exception {
+        String yaml = "player:\n  text: '{player}'\n  click:\n    action: suggest\n    value: '@{player} '\n"
+            + "playerop:\n  text: '{player}'\n  click:\n    action: suggest\n    value: '@{player}'\n";
+        File dir = temp.getRoot();
+        Files.write(new File(dir, "style.yml").toPath(), yaml.getBytes(StandardCharsets.UTF_8));
+        Config.init(dir);
+        assertNull(Config.lastError);
+        assertEquals("run", Config.styles.get("player").clickAction);
+        assertEquals("@{player}", Config.styles.get("player").clickValue);
+        assertEquals("run", Config.styles.get("playerop").clickAction);
         assertEquals("@{player}", Config.styles.get("playerop").clickValue);
     }
 }

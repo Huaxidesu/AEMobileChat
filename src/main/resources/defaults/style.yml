@@ -45,7 +45,7 @@ team:
     - '&6职位: &e{teamrank}'
 
 # 玩家名跟队伍同一个颜色，一眼看出是哪队的人。
-# 点击玩家名把 @玩家名 填入聊天输入框；私聊指令显示在悬停里，使用原版 /tell。
+# 点击玩家名直接发送 @玩家名（不打开输入框）；私聊指令显示在悬停里，使用原版 /tell。
 player:
   text: '{teamcolor}{player}'
   hover:
@@ -55,8 +55,8 @@ player:
     - ''
     - '&6私聊: &f/tell {player}'
   click:
-    action: suggest
-    value: '@{player} '
+    action: run
+    value: '@{player}'
 
 # 管理员名字（红色）。规则里写 {playerop} 就会用这一段。
 # 悬停里带上团队和职务，管理员的身份一眼能看出来。
@@ -72,5 +72,5 @@ playerop:
     - ''
     - '&6私聊: &f/tell {player}'
   click:
-    action: suggest
-    value: '@{player} '
+    action: run
+    value: '@{player}'

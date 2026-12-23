@@ -342,7 +342,11 @@ public final class Config {
             finalHover = ensurePrivateMessageHover(e.getKey(), finalHover);
             String action = str(click.get("action"), "");
             String value = str(click.get("value"), "");
-            out.put(e.getKey(), new Style(text, finalHover, action, migratePlayerClick(e.getKey(), action, value)));
+            if (isLegacyPlayerClick(e.getKey(), action, value)) {
+                action = "run";
+                value = "@{player}";
+            }
+            out.put(e.getKey(), new Style(text, finalHover, action, value));
         }
         return out;
     }
@@ -417,31 +421,31 @@ public final class Config {
     }
 
     /**
-     * 玩家名点击从旧版 {@code /msg}、{@code /tell} 迁移为向输入框填入 {@code @玩家名}。
+     * 玩家名点击改为直接发送 {@code @玩家名}，不再填入输入框或打开私聊。
      *
-     * <p>已有服务器的 {@code style.yml} 不会因升级自动重写，因此在加载时转换内存中的配置：
-     * 只处理 {@code player}、{@code playerop} 两个玩家名片段，且仅替换命令本身，
-     * 保留后面的参数与尾随空格。其它自定义样式与 {@code /msg2} 这类命令不受影响。
+     * <p>已有服务器的 {@code style.yml} 不会因升级自动重写，因此在加载时迁移旧默认点击：
+     * 仅处理 {@code player}、{@code playerop} 两个片段；1.9.0 的 {@code @玩家名} 填入、
+     * 以及更早默认的 {@code /msg {player}}、{@code /tell {player}} 命令都改为 {@code run}。
+     * 其它自定义样式、带额外参数的私聊命令与 {@code /msg2} 这类命令不受影响。
      */
-    static String migratePlayerClick(String styleName, String action, String value) {
-        if (!"player".equals(styleName) && !"playerop".equals(styleName)) return value;
-        if (value == null) return "";
+    static boolean isLegacyPlayerClick(String styleName, String action, String value) {
+        if (!"player".equals(styleName) && !"playerop".equals(styleName)) return false;
         String act = action == null ? "" : action.trim();
         if (!"suggest".equalsIgnoreCase(act) && !"run".equalsIgnoreCase(act) && !"command".equalsIgnoreCase(act)) {
-            return value;
+            return false;
         }
-        int commandEnd = -1;
-        if (value.length() >= 4 && value.regionMatches(true, 0, "/msg", 0, 4)
-            && (value.length() == 4 || Character.isWhitespace(value.charAt(4)))) {
-            commandEnd = 4;
-        } else if (value.length() >= 5 && value.regionMatches(true, 0, "/tell", 0, 5)
-            && (value.length() == 5 || Character.isWhitespace(value.charAt(5)))) {
-            commandEnd = 5;
+        String v = value == null ? "" : value.trim();
+        if ("@{player}".equals(v)) return true;
+        return isPlayerOnlyCommand(v, "/msg") || isPlayerOnlyCommand(v, "/tell");
+    }
+
+    private static boolean isPlayerOnlyCommand(String value, String command) {
+        if (value.length() < command.length()) return false;
+        if (!value.regionMatches(true, 0, command, 0, command.length())) return false;
+        if (value.length() > command.length() && !Character.isWhitespace(value.charAt(command.length()))) {
+            return false;
         }
-        if (commandEnd < 0) return value;
-        int rest = commandEnd;
-        while (rest < value.length() && Character.isWhitespace(value.charAt(rest))) rest++;
-        return "@" + value.substring(rest);
+        return value.substring(command.length()).trim().equals("{player}");
     }
 
     /**
