@@ -33,9 +33,9 @@ chat:
   rules:
     admin:
       op: 1
-      layout: '{server}{world}{team}{playerop}&f: {message}'
+      layout: '{world}{team}{playerop}&f: {message}'
     default:
-      layout: '{server}{world}{team}{player}&f: {message}'
+      layout: '{world}{team}{player}&f: {message}'
 
 # 世界名不再写在这里，而是存在主世界文件夹（server.properties 的 level-name）下，
 # 随存档走，换服务端目录不用重配：

@@ -315,6 +315,7 @@ public final class Config {
                 GTNHChat.LOG.warn("规则 " + e.getKey() + " 没有 layout，已跳过");
                 continue;
             }
+            layout = migrateServerLayout(layout);
             String permission = str(body.get("permission"), null);
             if (permission != null && permission.isEmpty()) permission = null;
             int op = body.containsKey("op") ? num(body.get("op"), -1) : -1;
@@ -337,6 +338,8 @@ public final class Config {
             }
             Map<String, Object> click = map(body.get("click"));
             List<String> finalHover = ensureVoltageHover(e.getKey(), hover);
+            finalHover = ensureServerHover(e.getKey(), finalHover);
+            finalHover = ensurePrivateMessageHover(e.getKey(), finalHover);
             String action = str(click.get("action"), "");
             String value = str(click.get("value"), "");
             out.put(e.getKey(), new Style(text, finalHover, action, migratePlayerClick(e.getKey(), action, value)));
@@ -344,12 +347,81 @@ public final class Config {
         return out;
     }
 
+    private static final String OLD_DEFAULT_LAYOUT = "{server}{world}{team}{player}&f: {message}";
+    private static final String OLD_ADMIN_LAYOUT = "{server}{world}{team}{playerop}&f: {message}";
+    private static final String NEW_DEFAULT_LAYOUT = "{world}{team}{player}&f: {message}";
+    private static final String NEW_ADMIN_LAYOUT = "{world}{team}{playerop}&f: {message}";
+    private static final String SERVER_HOVER_LINE = "&6服务器: &f{server}";
+    private static final String OLD_CHAT_HINT = "&c点击与我聊天";
+    private static final String PRIVATE_HOVER_LINE = "&6私聊: &f/tell {player}";
+
     /**
-     * 玩家名点击命令从 Essentials 的 {@code /msg} 迁移到原版 {@code /tell}。
+     * 旧版默认布局把服务器显示在聊天行开头。升级后只迁移两条出厂布局，
+     * 管理员自定义的布局保持原样，仍可自行使用 {@code {server}}。
+     */
+    static String migrateServerLayout(String layout) {
+        if (OLD_DEFAULT_LAYOUT.equals(layout)) return NEW_DEFAULT_LAYOUT;
+        if (OLD_ADMIN_LAYOUT.equals(layout)) return NEW_ADMIN_LAYOUT;
+        return layout;
+    }
+
+    /** 旧版玩家名悬停没有服务器信息；默认布局不再显示服务器，因此在悬停里补一行。 */
+    private static List<String> ensureServerHover(String styleName, List<String> hover) {
+        if (!"player".equals(styleName) && !"playerop".equals(styleName)) return hover;
+        for (String line : hover) {
+            if (line != null && line.contains("{server}")) return hover;
+        }
+        int insertAt = Math.min(1, hover.size());
+        List<String> out = new ArrayList<String>(hover.size() + 1);
+        out.addAll(hover.subList(0, insertAt));
+        out.add(SERVER_HOVER_LINE);
+        out.addAll(hover.subList(insertAt, hover.size()));
+        GTNHChat.LOG.info("已为样式片段 " + styleName + " 的悬停补上服务器行");
+        return out;
+    }
+
+    /**
+     * 玩家名悬停里的私聊指令。
+     *
+     * <p>点击玩家名改为向输入框填入「@玩家名」，私聊指令以纯文本形式显示在悬停中；
+     * 旧版 {@code &c点击与我聊天} 的提示已不准确，旧默认配置加载时替换为私聊指令。
+     * 只处理 {@code player}、{@code playerop} 两个片段。
+     */
+    private static List<String> ensurePrivateMessageHover(String styleName, List<String> hover) {
+        if (!"player".equals(styleName) && !"playerop".equals(styleName)) return hover;
+        boolean hasPrivate = false;
+        for (String line : hover) {
+            if (line != null && line.contains("/tell")) hasPrivate = true;
+        }
+        boolean changed = false;
+        List<String> out = new ArrayList<String>(hover.size() + 1);
+        for (String line : hover) {
+            if (OLD_CHAT_HINT.equals(line)) {
+                changed = true;
+                if (!hasPrivate) {
+                    out.add(PRIVATE_HOVER_LINE);
+                    hasPrivate = true;
+                }
+                continue;
+            }
+            out.add(line);
+        }
+        if (!hasPrivate) {
+            int insertAt = out.size();
+            if (!out.isEmpty() && out.get(out.size() - 1).isEmpty()) insertAt = out.size() - 1;
+            out.add(insertAt, PRIVATE_HOVER_LINE);
+            changed = true;
+        }
+        if (changed) GTNHChat.LOG.info("已为样式片段 " + styleName + " 的悬停更新私聊指令提示");
+        return out;
+    }
+
+    /**
+     * 玩家名点击从旧版 {@code /msg}、{@code /tell} 迁移为向输入框填入 {@code @玩家名}。
      *
      * <p>已有服务器的 {@code style.yml} 不会因升级自动重写，因此在加载时转换内存中的配置：
-     * 只处理 {@code player}、{@code playerop} 两个玩家名片段，且仅替换命令名 {@code msg}，
-     * 保留后面的参数与尾随空格。玩家自定义的其它样式与 {@code /msg2} 这类命令不受影响。
+     * 只处理 {@code player}、{@code playerop} 两个玩家名片段，且仅替换命令本身，
+     * 保留后面的参数与尾随空格。其它自定义样式与 {@code /msg2} 这类命令不受影响。
      */
     static String migratePlayerClick(String styleName, String action, String value) {
         if (!"player".equals(styleName) && !"playerop".equals(styleName)) return value;
@@ -358,9 +430,18 @@ public final class Config {
         if (!"suggest".equalsIgnoreCase(act) && !"run".equalsIgnoreCase(act) && !"command".equalsIgnoreCase(act)) {
             return value;
         }
-        if (value.length() < 4 || !value.regionMatches(true, 0, "/msg", 0, 4)) return value;
-        if (value.length() > 4 && !Character.isWhitespace(value.charAt(4))) return value;
-        return "/tell" + value.substring(4);
+        int commandEnd = -1;
+        if (value.length() >= 4 && value.regionMatches(true, 0, "/msg", 0, 4)
+            && (value.length() == 4 || Character.isWhitespace(value.charAt(4)))) {
+            commandEnd = 4;
+        } else if (value.length() >= 5 && value.regionMatches(true, 0, "/tell", 0, 5)
+            && (value.length() == 5 || Character.isWhitespace(value.charAt(5)))) {
+            commandEnd = 5;
+        }
+        if (commandEnd < 0) return value;
+        int rest = commandEnd;
+        while (rest < value.length() && Character.isWhitespace(value.charAt(rest))) rest++;
+        return "@" + value.substring(rest);
     }
 
     /**

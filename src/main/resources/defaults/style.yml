@@ -21,6 +21,9 @@ server:
   hover:
     - '&7当前服务器: &f{server}'
 
+# 服务器名不再显示在聊天行开头，改在玩家名悬停里显示；
+# 自定义布局仍可直接使用 {server} 引用上面的片段。
+
 world:
   text: '&6[&e{world}&6]'
   hover:
@@ -42,17 +45,18 @@ team:
     - '&6职位: &e{teamrank}'
 
 # 玩家名跟队伍同一个颜色，一眼看出是哪队的人。
-# 点击使用原版 /tell，不依赖 Essentials 的 /msg。
+# 点击玩家名把 @玩家名 填入聊天输入框；私聊指令显示在悬停里，使用原版 /tell。
 player:
   text: '{teamcolor}{player}'
   hover:
     - '&6玩家名称: &f{player}'
+    - '&6服务器: &f{server}'
     - '&6电压: &f{voltage}'
     - ''
-    - '&c点击与我聊天'
+    - '&6私聊: &f/tell {player}'
   click:
     action: suggest
-    value: '/tell {player} '
+    value: '@{player} '
 
 # 管理员名字（红色）。规则里写 {playerop} 就会用这一段。
 # 悬停里带上团队和职务，管理员的身份一眼能看出来。
@@ -60,10 +64,13 @@ playerop:
   text: '&c{player}'
   hover:
     - '&6名字: &c{player}'
+    - '&6服务器: &f{server}'
     - '&c管理员'
     - '&6电压: &f{voltage}'
     - '&6团队: &b{team}'
     - '&6团队职务: &e{teamrank}'
+    - ''
+    - '&6私聊: &f/tell {player}'
   click:
     action: suggest
-    value: '/tell {player} '
+    value: '@{player} '
