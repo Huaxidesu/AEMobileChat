@@ -5,6 +5,9 @@
   "plugin": "com.huaxidesu.gtnchat.mixins.Plugin",
   "refmap": "mixins.gtnchat.refmap.json",
   "target": "@env(DEFAULT)",
+  "client": [
+    "MixinGuiNewChat"
+  ],
   "compatibilityLevel": "JAVA_8"
 }
 

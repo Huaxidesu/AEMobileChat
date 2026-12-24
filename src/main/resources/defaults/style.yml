@@ -28,6 +28,7 @@ world:
   text: '&6[&e{world}&6]'
   hover:
     - '&6当前所在位置:'
+    - '&6服务器: &f{server}'
     - '&6世界: &f{world}'
     - '&8维度标识: &7{worldid}'
 

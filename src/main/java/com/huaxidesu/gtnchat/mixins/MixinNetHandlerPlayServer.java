@@ -10,6 +10,8 @@ import net.minecraft.server.MinecraftServer;
 
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Constant;
+import org.spongepowered.asm.mixin.injection.ModifyConstant;
 import org.spongepowered.asm.mixin.injection.Redirect;
 
 import com.huaxidesu.gtnchat.chat.MentionCompleter;
@@ -21,6 +23,12 @@ import com.huaxidesu.gtnchat.chat.MentionCompleter;
  */
 @Mixin(NetHandlerPlayServer.class)
 public abstract class MixinNetHandlerPlayServer {
+
+    /** 部分 1.7.10 服务端核心在聊天处理入口仍有 100 字符检查；存在时一并放宽到 256。 */
+    @ModifyConstant(method = "processChatMessage", constant = @Constant(intValue = 100), require = 0)
+    private int gtnchat$allowLongerChat(int originalLimit) {
+        return Math.max(originalLimit, 256);
+    }
 
     @Redirect(
         method = "processTabComplete",

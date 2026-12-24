@@ -1,23 +1,22 @@
 package com.huaxidesu.gtnchat.client;
 
+import com.huaxidesu.gtnchat.client.avatar.SkinRuntime;
 import com.huaxidesu.gtnchat.net.Caps;
 
 import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
 
 /**
- * 探测本客户端会不会在聊天里画玩家头像（NecroTempus 的 ChatHeads）。
+ * 探测本客户端是否需要服务端为聊天头像预留位置。
  *
  * <p>服务端无法知道对端安装了什么客户端模组，只能由这里读了配置再在回执里上报。
  * 用反射：本模组不依赖 NecroTempus，没装时整个探测返回 false。
  *
- * <p>读的是静态字段 {@code NecroTempusConfig.ChatHeadsEnabled}，也是它自己渲染时判断的那个值，
- * 所以结论和实际画不画是一致的。
+ * <p>本模组接管聊天头像时由客户端自行预留位置，不上报；关闭或让出时读取
+ * NecroTempus 的 {@code ChatHeadsEnabled}，保持原有留边行为。
  */
 @SideOnly(Side.CLIENT)
 public final class ChatHeadsProbe {
-
-    private static Boolean cached;
 
     private ChatHeadsProbe() {}
 
@@ -27,12 +26,9 @@ public final class ChatHeadsProbe {
     }
 
     public static boolean heads() {
-        Boolean value = cached;
-        if (value == null) {
-            value = Boolean.valueOf(probe());
-            cached = value;
-        }
-        return value.booleanValue();
+        // 本模组自行在客户端预留头像位置，不需要服务端额外留边；关闭或让出时保持原探测。
+        if (SkinRuntime.chatAvatarsActive()) return false;
+        return probe();
     }
 
     private static boolean probe() {

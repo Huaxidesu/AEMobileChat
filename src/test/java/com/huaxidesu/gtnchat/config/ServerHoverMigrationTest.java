@@ -41,10 +41,14 @@ public class ServerHoverMigrationTest {
         assertNull(Config.lastError);
         assertEquals("{world}{team}{playerop}&f: {message}", Config.rules.get(0).layout);
         assertEquals("{world}{team}{player}&f: {message}", Config.rules.get(1).layout);
-        for (String styleName : new String[] { "player", "playerop" }) {
+        for (String styleName : new String[] { "player", "playerop", "world" }) {
             List<String> hover = Config.styles.get(styleName).hover;
             assertTrue(styleName + " 应包含服务器悬停", hover.contains("&6服务器: &f{server}"));
         }
+        List<String> worldHover = Config.styles.get("world").hover;
+        assertEquals("&6当前所在位置:", worldHover.get(0));
+        assertEquals("&6服务器: &f{server}", worldHover.get(1));
+        assertEquals("&6世界: &f{world}", worldHover.get(2));
     }
 
     @Test
@@ -80,5 +84,18 @@ public class ServerHoverMigrationTest {
         }
         assertEquals(1, serverLines);
         assertEquals("&6服务器: &f{server}", hover.get(1));
+    }
+
+    @Test
+    public void legacyWorldHoverReceivesServerLineOnce() throws Exception {
+        String style = "world:\n  text: '&6[&e{world}&6]'\n  hover:\n"
+            + "    - '&6当前所在位置:'\n    - '&6世界: &f{world}'\n    - '&8维度标识: &7{worldid}'\n";
+        initWith(OLD_CONFIG, style);
+        List<String> hover = Config.styles.get("world").hover;
+        assertEquals(4, hover.size());
+        assertEquals("&6当前所在位置:", hover.get(0));
+        assertEquals("&6服务器: &f{server}", hover.get(1));
+        assertEquals("&6世界: &f{world}", hover.get(2));
+        assertEquals("&8维度标识: &7{worldid}", hover.get(3));
     }
 }

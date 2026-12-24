@@ -270,6 +270,9 @@ task generateAssets {
   "plugin": "${modGroup}.${mixinPlugin}",
   "refmap": "${mixingConfigRefMap}",
   "target": "@env(DEFAULT)",
+  "client": [
+    "MixinGuiNewChat"
+  ],
   "compatibilityLevel": "JAVA_8"
 }
 

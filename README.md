@@ -22,9 +22,8 @@
 - 任务分享（任务书）跨服后仍可点击
 - NEI 物品链接连物品数据一起转发，别的服也能点开
 - 成就公告：客户端检测解锁并上报，服务端统一公告并转发
-- 兼容 [NecroTempus](https://github.com/CrucibleMC/NecroTempus) 的聊天头像：启用头像的客户端会被
-  自动识别，名字前留出空位，头像不会覆盖在文字上
-- 无任何联网行为：不检查更新、不上报数据、不加载远程配置
+- 客户端本地聊天头像（SkinCache）：按 Mojang 优先、LittleSkin 回退解析皮肤，支持本地缓存，与 NecroTempus 共存时自动接管聊天头像绘制
+- 服务端不检查更新、不上报数据、不加载远程配置；客户端仅在启用聊天头像时访问 Mojang / LittleSkin 的公开皮肤接口
 
 ## 环境要求
 
@@ -33,35 +32,25 @@
 | 服务端 | Minecraft 1.7.10 + Thermos / Cauldron 类实现 |
 | Java | 8 |
 | 代理（可选） | BungeeCord 或其 1.7 兼容分支 |
-| 客户端 | 可选，装了才有成就公告 |
+| 客户端 | 可选；装了才有成就公告与聊天头像 |
 | 软依赖 | NEI（物品链接桥）、BetterQuesting（任务分享、电压提醒）、GTNHLib（`@` 提醒的屏幕标题，服务端与接收端客户端都需要）、[NecroTempus](https://github.com/CrucibleMC/NecroTempus)（客户端聊天头像） |
 
-## 聊天头像
+## 聊天头像（SkinCache）
 
-[NecroTempus](https://github.com/CrucibleMC/NecroTempus) 是个**客户端**模组，会把玩家皮肤头像画在
-聊天栏人名前面。它是从左往右按「名字第一次出现的位置」贴图的，所以服务端把名字顶到最左边时，
-头像就会覆盖在名字的第一个字上，聊天栏显得拥挤。
+本模组的客户端会在本地解析并绘制聊天头像，不经过服务端，也不增加服务端负担。
 
-本模组在客户端回执里加了一个能力位，启用头像的客户端进服时会上报；服务端据此在**名字左边**补一个空格，
-给头像让出位置。右边不补（名字后面紧跟 `: `，补了会变成 `名字 : 正文`），悬停提示和点击命令里的名字
-也不动。
+- 默认开启。头像仅在客户端绘制；专用服务端不创建 `SkinCache/`、不读取配置、不启动线程，也不参与皮肤查询。
+- 配置与缓存位于客户端游戏目录的 `SkinCache/`：`config.json`、`records/`、`blobs/`、`tmp/`。
+- 默认查询顺序：Mojang 按 UUID → Mojang 按玩家名 → LittleSkin 按玩家名。Mojang 未取得皮肤或不可用时自动回退到 LittleSkin；LittleSkin 只按玩家名查询。支持 64×32、64×64 及等比高清皮肤（如 128×128、1024×512），头像与 HorizonSkin 渲染时归一化到逻辑 64×64。
+- 首次查询前显示默认头像；解析成功后异步下载并缓存 PNG，下次进入聊天优先使用本地缓存。
+- 总开关 `enabled`、聊天开关 `chatAvatars.enabled`、NecroTempus 覆盖开关 `chatAvatars.overrideNecroTempus` 与 `queryPlan` 每步 `enabled` 都在 `SkinCache/config.json` 中配置；修改后重启客户端生效。
 
-三档开关，在 `config.yml` 的 `chat.chat-heads`：
+[NecroTempus](https://github.com/CrucibleMC/NecroTempus) 也提供客户端头像。两者共存时，默认由本模组接管聊天头像与 Tab 玩家列表头像绘制，并通过反射临时关闭 NecroTempus 的 `ChatHeadsEnabled`、`drawPlayersHeads`；接管期间暂停其 `modernFonts`、`glyphs` 改写并清理仅含格式码的空白占位行，保留 NecroTempus 的 Tab 布局、页眉页脚及其它功能。不修改它的配置文件。若关闭接管或关闭本模组头像，则按原方式使用 NecroTempus，服务端 `config.yml` 的 `chat.chat-heads` 留边开关继续有效。
 
-| 值 | 行为 |
-|---|---|
-| `auto`（默认） | 有客户端上报才留边，仅使用原版客户端的服务器不受影响 |
-| `on` | 总是留边。玩家装 NecroTempus 但没装本模组客户端时用这个 |
-| `off` | 从不留边 |
-
-`/gtchat status` 会显示当前生效的模式和上报了多少台客户端。
-
-两点要知道：
-
-- 判定是**全局**的 —— 整条聊天是同一个组件一次广播出去，所以只要有一台客户端上报，所有人都留边；
-  没装 NecroTempus 的玩家名字前会多出一个空格，视觉上几乎无法察觉。
-- 头像贴在「名字第一次出现」的位置，如果队伍名里含有人名（ServerUtilities 默认的 `X's Team` 就是），
-  头像会被贴到队标上而不是名字前。这个服务端改不了，**改掉默认队名**即可。
+- 头像绘制在聊天发送者、正文 `@在线玩家` 提及以及服务端系统消息中的在线玩家名之前；每个头像预留 4 个空格，支持同一条消息多个提及，折行后在所在显示行定位。聊天界面打开时在滚动条专用平移之前绘制，与文字保持同一坐标。
+- 接管时 Tab 玩家列表头像同样由 SkinCache 绘制；关闭接管且 NecroTempus 的 Tab 头像也关闭时同样由本模组绘制。
+- 发送者识别同时兼容新服务端玩家名的 `run_command @玩家名` 与已部署旧服务端的 `suggest_command /msg 玩家名 `，并校验名字后紧跟聊天冒号，避免把死亡消息里的 `/msg` 点击误判为发送者。`run_command @玩家名` 点击直接发送提及，接收端由服务端 `@` 提醒投递屏幕标题。
+- 头像显示是纯客户端功能：旧客户端仍能正常读取新服务端消息；客户端未安装 HorizonSkin 时仅由本模组绘制聊天/Tab 头像，不会接管玩家身体模型皮肤。
 
 ## `@` 提醒标题的前置模组
 

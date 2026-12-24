@@ -369,9 +369,9 @@ public final class Config {
         return layout;
     }
 
-    /** 旧版玩家名悬停没有服务器信息；默认布局不再显示服务器，因此在悬停里补一行。 */
+    /** 旧版悬停没有服务器信息；默认布局不再显示服务器，因此为玩家名和世界标签补上服务器行。 */
     private static List<String> ensureServerHover(String styleName, List<String> hover) {
-        if (!"player".equals(styleName) && !"playerop".equals(styleName)) return hover;
+        if (!"player".equals(styleName) && !"playerop".equals(styleName) && !"world".equals(styleName)) return hover;
         for (String line : hover) {
             if (line != null && line.contains("{server}")) return hover;
         }

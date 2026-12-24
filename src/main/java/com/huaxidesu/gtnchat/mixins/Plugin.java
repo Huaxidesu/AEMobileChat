@@ -34,6 +34,9 @@ public class Plugin implements IMixinConfigPlugin {
     private static final String TARGET_ENTRY = "codechicken/nei/NEIServerUtils.class";
     /** 需要确认存在的方法名；出现在常量池里即视为签名可用 */
     private static final String TARGET_METHOD = "sendChatItemLink";
+    /** NecroTempus 的自定义 Tab 渲染器；两模组同时加载时接管其头像槽位。 */
+    private static final String NECRO_TAB_ENTRY =
+        "io/github/cruciblemc/necrotempus/modules/features/playertab/client/render/PlayerTabGui.class";
 
     /**
      * 用自己的 logger，不引用 {@link com.huaxidesu.gtnchat.GTNHChat}：
@@ -43,6 +46,7 @@ public class Plugin implements IMixinConfigPlugin {
 
     private static Boolean neiPresent;
     private static Boolean targetOk;
+    private static Boolean necroTabPresent;
 
     @Override
     public void onLoad(String mixinPackage) {}
@@ -56,6 +60,9 @@ public class Plugin implements IMixinConfigPlugin {
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
         if (mixinClassName.endsWith(".MixinS02PacketChat")) return true;
         if (mixinClassName.endsWith(".MixinNetHandlerPlayServer")) return true;
+        if (mixinClassName.endsWith(".MixinC01PacketChatMessage")) return true;
+        if (mixinClassName.endsWith(".MixinGuiNewChat")) return true;
+        if (mixinClassName.endsWith(".MixinNecroPlayerTabGui")) return necroTabInstalled();
         return targetReady();
     }
 
@@ -68,6 +75,9 @@ public class Plugin implements IMixinConfigPlugin {
         // 原版 1.7.10 的类与 NEI 无关，始终可用；注入点要求签名匹配，构建时由 refmap 确认。
         mixins.add("MixinS02PacketChat");
         mixins.add("MixinNetHandlerPlayServer");
+        // 仅服务端放宽 C01 聊天包上限到 256；客户端由 Hodgepodge 自行处理，避免重复改写。
+        if (cpw.mods.fml.relauncher.FMLLaunchHandler.side().isServer()) mixins.add("MixinC01PacketChatMessage");
+        if (necroTabInstalled()) mixins.add("MixinNecroPlayerTabGui");
         if (!neiInstalled()) return mixins;
         // 注入点声明了 require = 1：签名对不上时 Mixin 会在应用期直接抛错，整个服务器起不来。
         // 所以先自己确认目标方法在类文件里存在，不存在就整体不注入 —— 结果同样是
@@ -109,16 +119,47 @@ public class Plugin implements IMixinConfigPlugin {
         return found;
     }
 
+    /** 只看 jar 条目，不在 Mixin 应用前加载 NecroTempus 的类。 */
+    private static synchronized boolean necroTabInstalled() {
+        if (necroTabPresent != null) return necroTabPresent.booleanValue();
+        boolean found = false;
+        for (File jar : jars()) {
+            if (entryContains(jar, NECRO_TAB_ENTRY, null)) {
+                found = true;
+                break;
+            }
+        }
+        necroTabPresent = Boolean.valueOf(found);
+        return found;
+    }
+
     private static File[] jars() {
-        File dir = new File("mods");
-        if (!dir.isDirectory()) return new File[0];
-        File[] all = dir.listFiles();
-        if (all == null) return new File[0];
         List<File> out = new ArrayList<File>();
-        for (File f : all) {
-            if (f.isFile() && f.getName().toLowerCase().endsWith(".jar")) out.add(f);
+        addJars(out, new File("mods"));
+        // HeadlessMC 等命令行启动器的当前目录未必是 .minecraft，按实际游戏目录补扫。
+        try {
+            Class<?> launch = Class.forName("net.minecraft.launchwrapper.Launch");
+            Object home = launch.getField("minecraftHome").get(null);
+            if (home instanceof File) addJars(out, new File((File) home, "mods"));
+        } catch (Throwable ignored) {}
+        String classpath = System.getProperty("java.class.path", "");
+        for (String entry : classpath.split(File.pathSeparator)) {
+            if (entry == null || entry.isEmpty()) continue;
+            File file = new File(entry);
+            if (file.isFile() && file.getName().toLowerCase().endsWith(".jar") && !out.contains(file)) {
+                out.add(file);
+            }
         }
         return out.toArray(new File[out.size()]);
+    }
+
+    private static void addJars(List<File> out, File dir) {
+        if (dir == null || !dir.isDirectory()) return;
+        File[] all = dir.listFiles();
+        if (all == null) return;
+        for (File f : all) {
+            if (f.isFile() && f.getName().toLowerCase().endsWith(".jar") && !out.contains(f)) out.add(f);
+        }
     }
 
     private static boolean entryContains(String entry, String needle) {
