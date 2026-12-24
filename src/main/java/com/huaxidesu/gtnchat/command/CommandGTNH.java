@@ -92,6 +92,7 @@ public class CommandGTNH implements ICommand {
                 ? "已接上 AEMobile，能力 " + mobileCaps()
                 : "未发现 AEMobile（手机端相关功能全部关闭，本模组独立可用）"));
             reply(sender, "聊天头像兼容: " + ChatHeads.describe());
+            reply(sender, "服务端工具: " + ServerTools.statusLine());
             return;
         }
         if ("world".equals(sub)) {

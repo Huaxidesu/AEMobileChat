@@ -143,5 +143,32 @@ teleport:
   # 上限 64，负数恢复默认值 16。显式设为 0 时跳过方块检查。
   spawn-search: 16
 
+# 服务端管理工具。检测到 Essentials / EssentialsX 已加载并启用时，以下三项全部自动停用，命令交由 Essentials。
+# 原生入口：/gtchat:kickall、/gtchat:kick、/gtchat:broadcast；冒号是命令名的一部分。
+# 无 Essentials 时另兼容其声明的命令名与别名，供旧 AutoSaveRestart 等现有脚本直接使用。
+server-tools:
+  # 停服全体踢出。旧 AutoSaveRestart 仍执行 essentials:kickall <理由>，无需改动。
+  kickall:
+    enabled: true
+    # 玩家断开画面模板；只支持这里的 & 颜色/格式码，理由里的 & 按普通文字显示。
+    format: '&c{server} 正在停服维护：&f{reason}'
+    # 未给出理由时使用；可用占位符：{server} {reason}。
+    default-reason: '服务器正在维护，请稍后重新连接。'
+    # 踢出前把本次理由上报 AEMobileBridge，更新代理维护提示。
+    notify-proxy: true
+  # 单玩家踢出：/gtchat:kick <玩家> [理由...]，仅控制台/RCON 或 OP 可用。
+  kick:
+    enabled: true
+    # 目标玩家断开画面模板；可用占位符：{player} {server} {reason} {operator}。
+    format: '&c你已被 {server} 踢出：&f{reason}'
+    default-reason: '被管理员移出服务器。'
+    # 向其它在线 OP 提示谁把谁以何理由踢出；控制台始终记录。
+    notify-ops: true
+  # 本服公告：/gtchat:broadcast <文本...>，只发送给当前后端全部在线玩家。
+  broadcast:
+    enabled: true
+    # 可用占位符：{server} {sender} {message}。
+    format: '&6[全服公告] &f{message}'
+
 # 调试输出。正常运行时保持 false。
 debug: false

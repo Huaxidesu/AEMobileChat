@@ -89,6 +89,22 @@ cd AEMobileChat
 
 配置说明见文档。
 
+## 服务端管理工具
+
+`config.yml` 的 `server-tools` 段控制以下功能，默认均开启；模板支持 `&` 颜色码，替换值按纯文字处理。
+
+| 原生入口 | 用途 | 权限 |
+|---|---|---|
+| `gtchat:kickall [理由...]` | 停服全体踢出；默认同时把本次理由上报 AEMobileBridge 更新代理维护提示 | 仅控制台/RCON |
+| `gtchat:kick [在线玩家] [理由...]` | 单玩家带理由踢出，不封禁；可提示其它在线 OP | OP |
+| `gtchat:broadcast [内容...]` | 向当前后端全部在线玩家公告，不自动跨服 | OP |
+
+未检测到 Essentials 时同时兼容其命令名与别名：`essentials:kickall`、`kickall`、`ekickall`（以及限定别名）；`essentials:kick`、`ekick`；`broadcast`、`ebc`、`bcast`、`ebcast`、`ebroadcast`、`shout`、`eshout` 及其 `essentials:` 限定名。裸 `kick` 属于原版命令，不覆盖；已被其它命令占用的兼容名跳过并写入日志。
+
+检测到 Bukkit 的 Essentials / EssentialsX 已加载并启用时，三套命令全部自动停用且不注册，不提供强制覆盖；仅在启动时检测，之后安装或重新启用 Essentials 请重启服务端。停服踢出只要实际由 AEMobileChat 执行，就会先经在线玩家连接向上代理发送 `aemobile:maintenance` 理由更新，不新建线程或目录。
+
+`/gtchat status` 显示各工具开关与已注册命令名。
+
 ## 版本兼容
 
 **服务端升级功能不会强制客户端跟着升级。** 协议版本号只管一件事：帧结构是否还能读取；

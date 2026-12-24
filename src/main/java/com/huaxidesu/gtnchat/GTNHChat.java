@@ -18,6 +18,7 @@ import com.huaxidesu.gtnchat.chat.VoltageInfo;
 import com.huaxidesu.gtnchat.chat.WorldNames;
 import com.huaxidesu.gtnchat.client.ClientSetup;
 import com.huaxidesu.gtnchat.command.CommandGTNH;
+import com.huaxidesu.gtnchat.command.ServerTools;
 import com.huaxidesu.gtnchat.config.Config;
 import com.huaxidesu.gtnchat.config.Rule;
 import com.huaxidesu.gtnchat.nei.NeiLink;
@@ -83,6 +84,7 @@ public class GTNHChat {
         // 服务端启动事件本身在主线程上执行，这里留一份线程引用供 MainThread.isMain() 判断
         MainThread.bindServerThread();
         event.registerServerCommand(new CommandGTNH());
+        ServerTools.register(event);
         // 世界名文件放在主世界文件夹里（随存档走），启动时定位一次
         try {
             WorldNames.init(worldDirectory(event.getServer()));

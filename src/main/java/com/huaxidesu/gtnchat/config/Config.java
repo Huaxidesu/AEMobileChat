@@ -140,6 +140,29 @@ public final class Config {
 
     public static boolean neiEnabled = true;
     public static String neiLayout = "&e{player} &7分享了 {item}";
+
+    // 服务端管理工具：/gtchat:kickall、/gtchat:kick、/gtchat:broadcast 及其 Essentials 兼容入口。
+    // 检测到 Essentials 已启用时整套自动禁用；此处只保存管理员配置，不保存运行时检测结果。
+    public static final boolean SERVER_TOOLS_KICKALL_ENABLED_DEFAULT = true;
+    public static final boolean SERVER_TOOLS_KICK_ENABLED_DEFAULT = true;
+    public static final boolean SERVER_TOOLS_BROADCAST_ENABLED_DEFAULT = true;
+    public static final String SERVER_TOOLS_KICKALL_FORMAT_DEFAULT = "&c{server} 正在停服维护：&f{reason}";
+    public static final String SERVER_TOOLS_KICKALL_REASON_DEFAULT = "服务器正在维护，请稍后重新连接。";
+    public static final boolean SERVER_TOOLS_KICKALL_PROXY_DEFAULT = true;
+    public static final String SERVER_TOOLS_KICK_FORMAT_DEFAULT = "&c你已被 {server} 踢出：&f{reason}";
+    public static final String SERVER_TOOLS_KICK_REASON_DEFAULT = "被管理员移出服务器。";
+    public static final boolean SERVER_TOOLS_KICK_NOTIFY_DEFAULT = true;
+    public static final String SERVER_TOOLS_BROADCAST_FORMAT_DEFAULT = "&6[全服公告] &f{message}";
+    public static boolean serverToolsKickAllEnabled = SERVER_TOOLS_KICKALL_ENABLED_DEFAULT;
+    public static String serverToolsKickAllFormat = SERVER_TOOLS_KICKALL_FORMAT_DEFAULT;
+    public static String serverToolsKickAllDefaultReason = SERVER_TOOLS_KICKALL_REASON_DEFAULT;
+    public static boolean serverToolsKickAllNotifyProxy = SERVER_TOOLS_KICKALL_PROXY_DEFAULT;
+    public static boolean serverToolsKickEnabled = SERVER_TOOLS_KICK_ENABLED_DEFAULT;
+    public static String serverToolsKickFormat = SERVER_TOOLS_KICK_FORMAT_DEFAULT;
+    public static String serverToolsKickDefaultReason = SERVER_TOOLS_KICK_REASON_DEFAULT;
+    public static boolean serverToolsKickNotifyOps = SERVER_TOOLS_KICK_NOTIFY_DEFAULT;
+    public static boolean serverToolsBroadcastEnabled = SERVER_TOOLS_BROADCAST_ENABLED_DEFAULT;
+    public static String serverToolsBroadcastFormat = SERVER_TOOLS_BROADCAST_FORMAT_DEFAULT;
     /**
      * 单次 NEI 分享允许的最大 NBT 字节数（未压缩），{@code 0} 表示关闭守卫。
      *
@@ -247,6 +270,21 @@ public final class Config {
             mentionFadeIn = mentionTicks(mention.get("fade-in"), MENTION_FADE_IN_DEFAULT, 200);
             mentionStay = mentionTicks(mention.get("stay"), MENTION_STAY_DEFAULT, 600);
             mentionFadeOut = mentionTicks(mention.get("fade-out"), MENTION_FADE_OUT_DEFAULT, 200);
+
+            Map<String, Object> tools = map(root.get("server-tools"));
+            Map<String, Object> kickAll = map(tools.get("kickall"));
+            serverToolsKickAllEnabled = bool(kickAll.get("enabled"), SERVER_TOOLS_KICKALL_ENABLED_DEFAULT);
+            serverToolsKickAllFormat = str(kickAll.get("format"), SERVER_TOOLS_KICKALL_FORMAT_DEFAULT);
+            serverToolsKickAllDefaultReason = str(kickAll.get("default-reason"), SERVER_TOOLS_KICKALL_REASON_DEFAULT);
+            serverToolsKickAllNotifyProxy = bool(kickAll.get("notify-proxy"), SERVER_TOOLS_KICKALL_PROXY_DEFAULT);
+            Map<String, Object> kick = map(tools.get("kick"));
+            serverToolsKickEnabled = bool(kick.get("enabled"), SERVER_TOOLS_KICK_ENABLED_DEFAULT);
+            serverToolsKickFormat = str(kick.get("format"), SERVER_TOOLS_KICK_FORMAT_DEFAULT);
+            serverToolsKickDefaultReason = str(kick.get("default-reason"), SERVER_TOOLS_KICK_REASON_DEFAULT);
+            serverToolsKickNotifyOps = bool(kick.get("notify-ops"), SERVER_TOOLS_KICK_NOTIFY_DEFAULT);
+            Map<String, Object> serverBroadcast = map(tools.get("broadcast"));
+            serverToolsBroadcastEnabled = bool(serverBroadcast.get("enabled"), SERVER_TOOLS_BROADCAST_ENABLED_DEFAULT);
+            serverToolsBroadcastFormat = str(serverBroadcast.get("format"), SERVER_TOOLS_BROADCAST_FORMAT_DEFAULT);
 
             Map<String, Object> ach = map(root.get("achievements"));
             achievementEnabled = bool(ach.get("enabled"), achievementEnabled);
