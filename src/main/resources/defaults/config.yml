@@ -1,6 +1,6 @@
-# AEMobileChat 配置
+# HorizonChat 配置
 #
-# 改完执行 /gtchat reload 生效。文件用 UTF-8 保存，缩进只能用空格。
+# 改完执行 /horizonchat reload 生效。文件用 UTF-8 保存，缩进只能用空格。
 
 # 本服标识。跨服转发时用来标记消息来源，也用于去重。
 # 同一个代理下的每台服务器必须不同。
@@ -41,7 +41,7 @@ chat:
 # 随存档走，换服务端目录不用重配：
 #   <主世界文件夹>/gtnchat-worlds.yml   通用世界名，按维度 ID
 #   <主世界文件夹>/gtnchat-homes.yml    家园世界名，按家园编号
-# 用 /gtchat world set <维度> <名字> 与 /gtchat home <编号> <名字> 维护。
+# 用 /horizonchat world set <维度> <名字> 与 /horizonchat home <编号> <名字> 维护。
 # 旧版本写在本节的 world-names 会在首次启动时自动搬进 gtnchat-worlds.yml，之后本节不再生效。
 
 relay:
@@ -130,10 +130,10 @@ nei:
   max-share-bytes: 8192
 
 # 管理员传送（op 等级 2）。
-#   /gtchat tpx <维度>         传送至该维度出生点
-#   /gtchat tpx <玩家> <维度>  传送指定玩家，控制台必须使用此形式
+#   /horizonchat tpx <维度>         传送至该维度出生点
+#   /horizonchat tpx <玩家> <维度>  传送指定玩家，控制台必须使用此形式
 # 维度可以写数字 ID（1）、dimN（dim1 / DIM1）、world（主世界），
-# 或者名字：内置中文名（末地、下界、外域…）、/gtchat world 起的名字、家园名。
+# 或者名字：内置中文名（末地、下界、外域…）、/horizonchat world 起的名字、家园名。
 # 名字忽略颜色码与大小写。
 teleport:
   # 允许传送到尚未加载的维度（会自动把它加载进来）。
@@ -144,7 +144,7 @@ teleport:
   spawn-search: 16
 
 # 服务端管理工具。检测到 Essentials / EssentialsX 已加载并启用时，以下三项全部自动停用，命令交由 Essentials。
-# 原生入口：/gtchat:kickall、/gtchat:kick、/gtchat:broadcast；冒号是命令名的一部分。
+# 原生入口：/horizonchat:kickall、/horizonchat:kick、/horizonchat:broadcast；冒号是命令名的一部分。
 # 无 Essentials 时另兼容其声明的命令名与别名，供旧 AutoSaveRestart 等现有脚本直接使用。
 server-tools:
   # 停服全体踢出。旧 AutoSaveRestart 仍执行 essentials:kickall <理由>，无需改动。
@@ -154,9 +154,9 @@ server-tools:
     format: '&c{server} 正在停服维护：&f{reason}'
     # 未给出理由时使用；可用占位符：{server} {reason}。
     default-reason: '服务器正在维护，请稍后重新连接。'
-    # 踢出前把本次理由上报 AEMobileBridge，更新代理维护提示。
+    # 踢出前把本次理由上报 HorizonBridge，更新代理维护提示。
     notify-proxy: true
-  # 单玩家踢出：/gtchat:kick <玩家> [理由...]，仅控制台/RCON 或 OP 可用。
+  # 单玩家踢出：/horizonchat:kick <玩家> [理由...]，仅控制台/RCON 或 OP 可用。
   kick:
     enabled: true
     # 目标玩家断开画面模板；可用占位符：{player} {server} {reason} {operator}。
@@ -164,7 +164,7 @@ server-tools:
     default-reason: '被管理员移出服务器。'
     # 向其它在线 OP 提示谁把谁以何理由踢出；控制台始终记录。
     notify-ops: true
-  # 本服公告：/gtchat:broadcast <文本...>，只发送给当前后端全部在线玩家。
+  # 本服公告：/horizonchat:broadcast <文本...>，只发送给当前后端全部在线玩家。
   broadcast:
     enabled: true
     # 可用占位符：{server} {sender} {message}。

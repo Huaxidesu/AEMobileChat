@@ -1,17 +1,23 @@
-# AEMobileChat
+# HorizonChat
 
 | 仓库 | 是什么 |
 |---|---|
-| [AEMobile](https://github.com/Huaxidesu/AEMobile) | 服务端 mod：AE 监控器、TCP 服务、图标导出命令 |
-| [AEMobileApp](https://github.com/Huaxidesu/AEMobileApp) | 手机端 App：AE 监控、物品 / 流体 / 源质终端、公屏聊天 |
-| [AEMobileIcoOutput](https://github.com/Huaxidesu/AEMobileIcoOutput) | 图标库维护包：导出、建库、出包脚本 |
-| [AEMobileBridge](https://github.com/Huaxidesu/AEMobileBridge) | 代理插件（BungeeCord）：App 命令桥、TAB 样式下发、超长聊天守卫 |
-| **[AEMobileChat](https://github.com/Huaxidesu/AEMobileChat)** | 聊天增强与跨服转发 mod（本仓库）：富文本格式化、跨服转发、成就公告 |
+| [Horizon](https://github.com/Huaxidesu/Horizon) | 服务端 mod：AE 监控器、TCP 服务、图标导出命令 |
+| [HorizonApp](https://github.com/Huaxidesu/HorizonApp) | 手机端 App：AE 监控、物品 / 流体 / 源质终端、公屏聊天 |
+| [HorizonIcoOutput](https://github.com/Huaxidesu/HorizonIcoOutput) | 图标库维护包：导出、建库、出包脚本 |
+| [HorizonBridge](https://github.com/Huaxidesu/HorizonBridge) | 代理插件（BungeeCord）：App 命令桥、TAB 样式下发、超长聊天守卫 |
+| **[HorizonChat](https://github.com/Huaxidesu/HorizonChat)** | 聊天增强与跨服转发 mod（本仓库）：富文本格式化、跨服转发、成就公告 |
 
 面向 Minecraft 1.7.10（GTNH / Thermos）服务端的聊天格式化与跨服转发模组。
 
 把玩家聊天渲染成带悬停提示和点击动作的富文本，并在同一代理网络内的多台服务器之间互相转发。
 服务端装一个 jar 即可，**代理端不需要装任何东西**。
+
+## 指令兼容
+
+- 根指令 `/horizonchat ...` 为新主入口，`/gtchat ...` 继续作为永久兼容别名，原有 `reload`、`version`、`status`、`world`、`home`、`test ...` 等子命令不变。
+- 服务端管理工具注册新名 `/horizonchat:kickall`、`/horizonchat:kick`、`/horizonchat:broadcast`，同时继续注册旧 `/gtchat:kickall`、`/gtchat:kick`、`/gtchat:broadcast`；既有 `essentials:*` 兼容名、权限与冲突跳过规则保留。
+- Forge mod id 仍为 `gtnchat`，配置目录 `config/gtnchat/` 与存档内的世界/家名文件保持兼容。
 
 ## 特性
 
@@ -67,13 +73,13 @@
 ## 下载
 
 打包好的 jar 挂在 [Releases](../../releases) 里：推一个 tag 时由 GitHub Actions 构建并附上产物，
-`gtnchat-1.7.10-<版本>.jar` 就是放进服务端 `mods/` 的那一个。也可以自行编译，见下方「构建」。
+`horizonchat-1.7.10-<版本>.jar` 就是放进服务端 `mods/` 的那一个。也可以自行编译，见下方「构建」。
 
 ## 构建
 
 ```bash
 git clone <repo>
-cd AEMobileChat
+cd HorizonChat
 ./gradlew build
 ```
 
@@ -83,7 +89,7 @@ cd AEMobileChat
 
 1. 把 jar 放进服务端 `mods/`
 2. 启动一次，生成 `config/gtnchat/config.yml` 与 `style.yml`
-3. 按需修改，`/gtchat reload` 生效
+3. 按需修改，`/horizonchat reload` 生效
 4. 多台服务器共用聊天时，给每台设置不同的 `server.id`
 5. 装了 NecroTempus 的服一般不用额外配置，`chat.chat-heads` 保持 `auto` 即可
 
@@ -95,15 +101,15 @@ cd AEMobileChat
 
 | 原生入口 | 用途 | 权限 |
 |---|---|---|
-| `gtchat:kickall [理由...]` | 停服全体踢出；默认同时把本次理由上报 AEMobileBridge 更新代理维护提示 | 仅控制台/RCON |
+| `gtchat:kickall [理由...]` | 停服全体踢出；默认同时把本次理由上报 HorizonBridge 更新代理维护提示 | 仅控制台/RCON |
 | `gtchat:kick [在线玩家] [理由...]` | 单玩家带理由踢出，不封禁；可提示其它在线 OP | OP |
 | `gtchat:broadcast [内容...]` | 向当前后端全部在线玩家公告，不自动跨服 | OP |
 
 未检测到 Essentials 时同时兼容其命令名与别名：`essentials:kickall`、`kickall`、`ekickall`（以及限定别名）；`essentials:kick`、`ekick`；`broadcast`、`ebc`、`bcast`、`ebcast`、`ebroadcast`、`shout`、`eshout` 及其 `essentials:` 限定名。裸 `kick` 属于原版命令，不覆盖；已被其它命令占用的兼容名跳过并写入日志。
 
-检测到 Bukkit 的 Essentials / EssentialsX 已加载并启用时，三套命令全部自动停用且不注册，不提供强制覆盖；仅在启动时检测，之后安装或重新启用 Essentials 请重启服务端。停服踢出只要实际由 AEMobileChat 执行，就会先经在线玩家连接向上代理发送 `aemobile:maintenance` 理由更新，不新建线程或目录。
+检测到 Bukkit 的 Essentials / EssentialsX 已加载并启用时，三套命令全部自动停用且不注册，不提供强制覆盖；仅在启动时检测，之后安装或重新启用 Essentials 请重启服务端。停服踢出只要实际由 HorizonChat 执行，就会先经在线玩家连接向上代理发送 `aemobile:maintenance` 理由更新，不新建线程或目录。
 
-`/gtchat status` 显示各工具开关与已注册命令名。
+`/horizonchat status` 显示各工具开关与已注册命令名。
 
 ## 版本兼容
 
@@ -115,7 +121,7 @@ cd AEMobileChat
 - 双方均未上报的旧版本，按「全都有」处理，不会因任一侧升级而减少功能。
 
 所以常见组合都能正常工作：新服务端 + 旧客户端、旧服务端 + 新客户端，功能按各自能力降级，
-连接失败、强制断开连接、聊天无法送达这几种情况都不会发生。`/gtchat status` 会列出当前上报了几台客户端、
+连接失败、强制断开连接、聊天无法送达这几种情况都不会发生。`/horizonchat status` 会列出当前上报了几台客户端、
 各自什么协议、什么能力。
 
 只有**改帧结构**时才需要大家一起换 jar（改魔数、帧长编码、字段含义或顺序这类），

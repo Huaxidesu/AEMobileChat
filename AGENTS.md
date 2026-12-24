@@ -1,6 +1,6 @@
 # AGENTS.md —— 交接入口
 
-AEMobileChat：面向 Minecraft 1.7.10（GTNH / Thermos）服务端的聊天格式化与跨服转发模组。
+HorizonChat：面向 Minecraft 1.7.10（GTNH / Thermos）服务端的聊天格式化与跨服转发模组。
 单 jar，服务端必需，客户端可选，代理端零安装。MIT，公开仓库。
 
 ## 接手先做三件事
@@ -20,8 +20,8 @@ AEMobileChat：面向 Minecraft 1.7.10（GTNH / Thermos）服务端的聊天格�
 
 ## 当前状态
 
-代码已完成并可构建，产物 `build/libs/gtnchat-1.7.10-<版本>.jar`。
-本机服务端已装该 jar 并成功启动，`/gtchat status` 各项正常。
+代码已完成并可构建，产物 `build/libs/horizonchat-1.7.10-<版本>.jar`。
+本机服务端已装该 jar 并成功启动，`/horizonchat status` 各项正常。
 
 客户端回执（`TYPE_CLIENT_READY`）自 1.1.2 起帧尾带能力位，1.2.0 起扩成两个字节并加了下行能力位：
 客户端用反射读 `NecroTempusConfig.ChatHeadsEnabled` 上报「会画头像」，服务端据此在名字左边补一个空格
@@ -38,17 +38,17 @@ AEMobileChat：面向 Minecraft 1.7.10（GTNH / Thermos）服务端的聊天格�
 
 ```
 build.gradle / gradle.properties / dependencies.gradle   构建
-src/main/java/com/huaxidesu/gtnchat/
+src/main/java/dev/dsmnh/horizon/chat/
   chat/      颜色码解析、规则匹配、组件组装；TeamInfo（ServerUtilities 队伍）、
              WorldNames（MV alias / 家园世界 / 内置维度表）、
              ChatHeads（客户端画聊天头像时名字留边）
   config/    两份 YAML 的解析与内存模型
   relay/     跨服帧编解码、去重、收发
   net/       模组网络通道；Caps（能力位）、Clients（各客户端上报了什么）
-  bridge/    交给 AEMobile（手机端）的元数据，反射调用，没装时停用
+  bridge/    交给 Horizon（手机端）的元数据，反射调用，没装时停用
   nei/       物品链接跨服桥（反射）
   client/    成就检测与握手（仅客户端）
-  command/   /gtchat
+  command/   /horizonchat
   mixins/    唯一一处注入 + Mixin 配置插件
   util/      主线程队列、反射小工具
 src/main/resources/
@@ -76,7 +76,7 @@ export JAVA_HOME="D:/Library/DevelopmentKit/Java/Zulu/zulu8"
 | 项 | 路径 |
 |---|---|
 | 测试服务端 | `D:\Game\Minecraft\Server\GTNH290RC2` |
-| 模组安装位置 | `<服务端>\mods\gtnchat-1.7.10-<版本>.jar` |
+| 模组安装位置 | `<服务端>\mods\horizonchat-1.7.10-<版本>.jar` |
 | 生成的配置 | `<服务端>\config\gtnchat\config.yml`、`style.yml` |
 | 代理 | `D:\Game\Minecraft\Server\BC` |
 
@@ -100,10 +100,10 @@ taskkill //F //PID <pid>
 
 ```bash
 cd "D:/Game/Minecraft/Server/GTNH290RC2"
-printf 'gtchat status\n' > dumps/aemobile/cmd.txt
+printf 'horizonchat status\n' > dumps/aemobile/cmd.txt
 # 回显在 logs/latest.log，不在 cmd.out（cmd.out 只有返回码）
-# 日志标签取自 modName：1.2.0 及更早构建的是 [GTNHChat]，改名后新构建的是 [AEMobileChat]
-iconv -f GBK -t UTF-8 logs/latest.log | grep -E "\[(GTNHChat|AEMobileChat)\]"
+# 日志标签取自 modName：1.2.0 及更早构建的是 [GTNHChat]，改名后新构建的是 [HorizonChat]
+iconv -f GBK -t UTF-8 logs/latest.log | grep -E "\[(GTNHChat|HorizonChat)\]"
 ```
 
 可用子命令：`reload` / `version` / `status` /

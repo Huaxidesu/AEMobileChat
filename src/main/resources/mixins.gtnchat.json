@@ -1,8 +1,8 @@
 {
   "required": true,
   "minVersion": "0.7.11",
-  "package": "com.huaxidesu.gtnchat.mixins",
-  "plugin": "com.huaxidesu.gtnchat.mixins.Plugin",
+  "package": "dev.dsmnh.horizon.chat.mixins",
+  "plugin": "dev.dsmnh.horizon.chat.mixins.Plugin",
   "refmap": "mixins.gtnchat.refmap.json",
   "target": "@env(DEFAULT)",
   "client": [
